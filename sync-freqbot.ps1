@@ -3,7 +3,7 @@ param(
     [string]$Notes = ""
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $BotDir = "$env:USERPROFILE\Desktop\FREQBot"
 Set-Location $BotDir
 
@@ -24,7 +24,7 @@ if (Test-Path "$BotDir\bot.env") {
 }
 
 # Determine next suggested version from latest tag
-$latestTag = git describe --tags --abbrev=0 2>$null
+$latestTag = (git tag --sort=-v:refname | Select-Object -First 1)
 if (-not $latestTag) { $latestTag = "v0.9.9" }
 if ($latestTag -match '^v(\d+)\.(\d+)\.(\d+)$') {
     $suggested = "v$($Matches[1]).$($Matches[2]).$([int]$Matches[3] + 1)"
