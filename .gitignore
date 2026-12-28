@@ -1,0 +1,17 @@
+# --- SECRETS (NEVER COMMIT) ---
+bot.env
+.env
+*.env
+*.secret
+*.key
+
+# --- PYTHON & RUNTIME ---
+__pycache__/
+*.py[cod]
+*.log
+.venv/
+venv/
+
+# --- RELEASE ARTIFACTS ---
+releases/
+*.zip
