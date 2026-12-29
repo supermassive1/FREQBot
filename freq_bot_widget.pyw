@@ -1,4 +1,4 @@
-﻿import array
+import array
 import asyncio
 import ctypes
 from dataclasses import dataclass, field
@@ -15,7 +15,12 @@ import subprocess
 import sys
 import threading
 import time
+import glob
+import json
+import re
+import webbrowser
 import tkinter as tk
+from tkinter import ttk
 from tkinter import filedialog
 try:
     from PIL import Image, ImageDraw, ImageTk
@@ -1172,6 +1177,54 @@ def _prefetch_next(gid: int):
             target=lambda: resolve_discord_request(target),
             daemon=True,
         ).start()
+class PacedPCMVolumeTransformer(discord.PCMVolumeTransformer):
+    """Prevents discord.py AudioPlayer from bursting 0ms-delay catch-up frames
+    into Discord's WebRTC jitter buffer after yt-dlp/FFmpeg or voice-join latency."""
+
+    def __init__(self, original: discord.AudioSource, vc: discord.VoiceClient, volume: float = 1.0):
+        super().__init__(original, volume=volume)
+        self._vc = vc
+        self._primed = False
+        self._first_frame = None
+        self._warmup_frames = 3  # 60ms silent lead-in to settle fresh voice connection
+
+    def _reanchor_player_clock(self) -> None:
+        player = getattr(self._vc, "_player", None)
+        if player is not None and hasattr(player, "_start") and hasattr(player, "loops"):
+            delay = getattr(player, "DELAY", 0.02)
+            player._start = time.perf_counter() - (delay * player.loops)
+
+    def read(self) -> bytes:
+        if not self._primed:
+            self._primed = True
+            conn_ev = getattr(self._vc, "_connected", None)
+            if conn_ev is not None and hasattr(conn_ev, "wait"):
+                conn_ev.wait(timeout=2.0)
+            first = super().read()
+            self._reanchor_player_clock()
+            if not first:
+                self._warmup_frames = 0
+                return b""
+            self._first_frame = first
+
+        if self._warmup_frames > 0:
+            self._warmup_frames -= 1
+            self._reanchor_player_clock()
+            return b"\x00" * 3840
+
+        if self._first_frame is not None:
+            frame = self._first_frame
+            self._first_frame = None
+            self._reanchor_player_clock()
+            return frame
+
+        t0 = time.perf_counter()
+        data = super().read()
+        if (time.perf_counter() - t0) > 0.065:
+            self._reanchor_player_clock()
+        return data
+
+
 def start_track_on_vc(
     vc: discord.VoiceClient,
     title: str,
@@ -1204,7 +1257,7 @@ def start_track_on_vc(
             if len(sess.played_ids) > 100:
                 sess.played_ids = set(list(sess.played_ids)[-60:])
 
-    out_opts = f"-vn -ss {base_pos:.2f}" if base_pos > 0.5 else "-vn"
+    out_opts = (f"-vn -ss {base_pos:.2f}" if base_pos > 0.5 else "-vn") + " -af aresample=async=1:first_pts=0"
 
     if vc.is_playing() or vc.is_paused():
         vc.stop()
@@ -1249,13 +1302,13 @@ def start_track_on_vc(
             ytdlp_proc.stdout,
             pipe=True,
             executable=FFMPEG_EXE,
-            before_options="-loglevel warning",
+            before_options="-loglevel warning -analyzeduration 0 -probesize 32768",
             options=out_opts,
             stderr=ffmpeg_err_file,
         )
         mode_tag = f"{source_tag}-retry" if retry_count > 0 else source_tag
 
-    source = discord.PCMVolumeTransformer(audio, volume=vol)
+    source = PacedPCMVolumeTransformer(audio, vc=vc, volume=vol)
     started_at = time.monotonic()
 
     def on_track_end(
@@ -2208,6 +2261,11 @@ def _make_rounded_icon(path: str, size: int, radius: int):
         return None
 
 
+def _parse_archive_version(filename: str) -> str:
+    m = re.search(r"freq-(v\d+\.\d+\.\d+)", filename, re.IGNORECASE)
+    return m.group(1) if m else "\u2014"
+
+
 def build_widget():
     BG = "#0b0e14"
     CARD = "#131722"
@@ -2232,6 +2290,8 @@ def build_widget():
     RED_BG = "#291820"
     RED_BORDER = "#4c222e"
     RED_HOVER = "#dc2626"
+    NO_WIN = 0x08000000
+    FREQ_SLUG = "supermassive1/FREQ"
 
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -2241,36 +2301,143 @@ def build_widget():
         except Exception:
             pass
 
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FREQ.CommandCenter")
+    except Exception:
+        pass
+
     root = tk.Tk()
     try:
         dpi_scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
     except Exception:
         dpi_scale = 1.0
 
-    WIN_W = int(462 * dpi_scale)
-    COMPACT_H = int(432 * dpi_scale)
-    EXPANDED_H = int(620 * dpi_scale)
-    root.title("FREQ Bot — Command Center")
-    root.geometry(f"{WIN_W}x{COMPACT_H}")
-    root.resizable(False, False)
+    WIN_W = int(840 * dpi_scale)
+    WIN_H = int(680 * dpi_scale)
+
+    root.title("FREQ Command Center")
+    root.geometry(f"{WIN_W}x{WIN_H}")
+    root.minsize(int(720 * dpi_scale), int(600 * dpi_scale))
     root.configure(bg=BG)
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('FREQ.Bot.CommandCenter')
-    except Exception:
-        pass
     enable_dark_title_bar(root)
 
+    # Dark ttk styling for tables
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except Exception:
+        pass
+    style.configure(
+        "Freq.Treeview",
+        background=PANEL,
+        foreground=TEXT,
+        fieldbackground=PANEL,
+        bordercolor=BORDER,
+        borderwidth=0,
+        rowheight=int(26 * dpi_scale),
+        font=("Segoe UI", 9),
+    )
+    style.configure(
+        "Freq.Treeview.Heading",
+        background=TILE,
+        foreground=MUTED,
+        relief="flat",
+        borderwidth=0,
+        font=("Segoe UI", 8, "bold"),
+        padding=(8, 6),
+    )
+    style.map(
+        "Freq.Treeview",
+        background=[("selected", ROW_SEL)],
+        foreground=[("selected", SKY_SOFT)],
+    )
+    style.map(
+        "Freq.Treeview.Heading",
+        background=[("active", BTN_HOVER)],
+        foreground=[("active", TEXT)],
+    )
+
+    active_tab = tk.StringVar(value="freq")
+    sync_subtab = tk.StringVar(value="archives")
     pinned = tk.BooleanVar(value=False)
     logs_open = tk.BooleanVar(value=False)
+    skip_launch_var = tk.BooleanVar(value=False)
+    watch_dir_var = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Downloads"))
+    repo_dir_var = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "freq-repo"))
+
     rendered_log_count = 0
     last_server_snapshot = None
     toast_after_id = None
     online_since = None
     last_power_mode = None
+    sync_running = False
+    stats_loading = False
+    archive_rows_map: dict[str, str] = {}
 
     def add_hover(btn: tk.Button, normal_bg: str, hover_bg: str, normal_fg: str = TEXT, hover_fg: str = TEXT):
         btn.bind("<Enter>", lambda _e: btn.config(bg=hover_bg, fg=hover_fg) if btn["state"] != "disabled" else None)
         btn.bind("<Leave>", lambda _e: btn.config(bg=normal_bg, fg=normal_fg) if btn["state"] != "disabled" else None)
+
+    def attach_tooltip(widget, text: str, include_children: bool = True):
+        state_tt = {"win": None, "after": None}
+
+        def _hide(_e=None):
+            if state_tt["after"]:
+                try:
+                    root.after_cancel(state_tt["after"])
+                except Exception:
+                    pass
+                state_tt["after"] = None
+            if state_tt["win"]:
+                try:
+                    state_tt["win"].destroy()
+                except Exception:
+                    pass
+                state_tt["win"] = None
+
+        def _show():
+            state_tt["after"] = None
+            if state_tt["win"]:
+                return
+            tw = tk.Toplevel(root)
+            tw.wm_overrideredirect(True)
+            tw.attributes("-topmost", True)
+            tw.configure(bg=SKY)
+            lbl = tk.Label(
+                tw, text=text, bg="#182132", fg=TEXT,
+                font=("Segoe UI", 8), justify="left",
+                wraplength=int(260 * dpi_scale), padx=9, pady=6
+            )
+            lbl.pack(padx=1, pady=1)
+            tw.update_idletasks()
+            x = root.winfo_pointerx() + int(12 * dpi_scale)
+            y = root.winfo_pointery() + int(16 * dpi_scale)
+            sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+            w, h = tw.winfo_reqwidth(), tw.winfo_reqheight()
+            if x + w > sw - 12:
+                x = max(12, root.winfo_pointerx() - w - int(10 * dpi_scale))
+            if y + h > sh - 12:
+                y = max(12, root.winfo_pointery() - h - int(10 * dpi_scale))
+            tw.wm_geometry(f"+{x}+{y}")
+            state_tt["win"] = tw
+
+        def _enter(_e=None):
+            if state_tt["after"]:
+                try:
+                    root.after_cancel(state_tt["after"])
+                except Exception:
+                    pass
+            state_tt["after"] = root.after(350, _show)
+
+        def _bind_all(w):
+            w.bind("<Enter>", _enter, add="+")
+            w.bind("<Leave>", _hide, add="+")
+            w.bind("<ButtonPress>", _hide, add="+")
+            if include_children:
+                for ch in w.winfo_children():
+                    _bind_all(ch)
+
+        _bind_all(widget)
 
     def apply_brand_icon(path: str | None = None):
         icon_path = path or _find_brand_icon_path()
@@ -2301,7 +2468,7 @@ def build_widget():
 
     def pick_brand_icon(_event=None):
         chosen = filedialog.askopenfilename(
-            title="Select FREQ Bot Icon",
+            title="Select FREQ Icon",
             filetypes=[("Image Files", "*.png *.jpg *.jpeg *.webp"), ("All Files", "*.*")],
         )
         if not chosen:
@@ -2309,7 +2476,9 @@ def build_widget():
         try:
             dest = os.path.join(BASE_DIR, "freq_icon.png")
             if Image:
-                img_src = Image.open(chosen).convert("RGBA"); img_src.save(dest, "PNG"); img_src.save(os.path.join(BASE_DIR, "freq_icon.ico"), format="ICO", sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
+                img_src = Image.open(chosen).convert("RGBA")
+                img_src.save(dest, "PNG")
+                img_src.save(os.path.join(BASE_DIR, "freq_icon.ico"), format="ICO", sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
             else:
                 shutil.copy2(chosen, dest)
             if apply_brand_icon(dest):
@@ -2325,15 +2494,31 @@ def build_widget():
         else:
             pin_btn.config(text="Pin", bg=BTN, fg=MUTED, highlightbackground=BORDER)
 
+    def switch_tab(tab_name: str):
+        active_tab.set(tab_name)
+        for v in (freq_view, bot_view, sync_view):
+            v.pack_forget()
+        for b in (tab_freq_btn, tab_bot_btn, tab_sync_btn):
+            b.config(bg=PANEL, fg=MUTED, highlightbackground=BORDER)
+
+        if tab_name == "freq":
+            freq_view.pack(fill="both", expand=True)
+            tab_freq_btn.config(bg=SKY_DARK, fg=SKY, highlightbackground=BORDER_SEL)
+        elif tab_name == "bot":
+            bot_view.pack(fill="both", expand=True)
+            tab_bot_btn.config(bg=SKY_DARK, fg=SKY, highlightbackground=BORDER_SEL)
+        else:
+            sync_view.pack(fill="both", expand=True)
+            tab_sync_btn.config(bg=SKY_DARK, fg=SKY, highlightbackground=BORDER_SEL)
+            refresh_sync_hub()
+
     def toggle_logs():
         logs_open.set(not logs_open.get())
         if logs_open.get():
-            root.geometry(f"{WIN_W}x{EXPANDED_H}")
-            log_frame.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+            log_frame.pack(fill="both", expand=True, pady=(10, 0))
             logs_btn.config(text="Hide Logs", bg=BTN_HOVER, fg=SKY)
         else:
             log_frame.pack_forget()
-            root.geometry(f"{WIN_W}x{COMPACT_H}")
             logs_btn.config(text="Logs", bg=BTN, fg=TEXT)
 
     def toggle_power():
@@ -2368,13 +2553,13 @@ def build_widget():
 
     # Outer frame with 2px sky-blue top accent bar
     card_shell = tk.Frame(root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-    card_shell.pack(fill="x", padx=12, pady=(12, 10))
+    card_shell.pack(fill="both", expand=True, padx=12, pady=12)
 
     accent_top = tk.Frame(card_shell, bg=SKY, height=2)
     accent_top.pack(fill="x")
 
     container = tk.Frame(card_shell, bg=CARD, padx=14, pady=13)
-    container.pack(fill="x")
+    container.pack(fill="both", expand=True)
 
     # Header bar
     top = tk.Frame(container, bg=CARD)
@@ -2383,7 +2568,7 @@ def build_widget():
     brand_lbl = tk.Label(
         top, text="F", bg=SKY_DARK, fg=SKY,
         font=("Segoe UI", 14, "bold"), width=3, height=1,
-        highlightbackground=BORDER_SEL, highlightthickness=1, cursor="hand2"
+        bd=0, highlightthickness=0, cursor="hand2"
     )
     brand_lbl.pack(side="left", padx=(0, 11))
     brand_lbl.bind("<Button-1>", pick_brand_icon)
@@ -2401,7 +2586,7 @@ def build_widget():
     status_lbl = tk.Label(status_row, text="Bringing Online...", fg=TEXT, bg=CARD, font=("Segoe UI", 11, "bold"), anchor="w")
     status_lbl.pack(side="left", fill="x", expand=True)
 
-    sub_lbl = tk.Label(title_col, text="FREQ BOT  •  COMMAND CENTER", fg=DIM, bg=CARD, font=("Segoe UI", 8, "bold"), anchor="w")
+    sub_lbl = tk.Label(title_col, text="FREQ COMMAND CENTER", fg=DIM, bg=CARD, font=("Segoe UI", 8, "bold"), anchor="w")
     sub_lbl.pack(fill="x", pady=(1, 0))
 
     pin_btn = tk.Button(
@@ -2412,13 +2597,459 @@ def build_widget():
     )
     pin_btn.pack(side="right", padx=(6, 0))
 
-    # 3-Tile Telemetry Strip
-    stats_strip = tk.Frame(container, bg=CARD)
-    stats_strip.pack(fill="x", pady=(13, 12))
+    # 3-Tab Switcher (FREQ | FREQBot | FREQ Sync)
+    tab_bar = tk.Frame(container, bg=CARD)
+    tab_bar.pack(fill="x", pady=(11, 10))
+    tab_bar.columnconfigure((0, 1, 2), weight=1, uniform="tabs")
+
+    tab_freq_btn = tk.Button(
+        tab_bar, text="FREQ", command=lambda: switch_tab("freq"),
+        bg=SKY_DARK, fg=SKY, activebackground=SKY_DARK, activeforeground=SKY,
+        relief="flat", bd=0, highlightbackground=BORDER_SEL, highlightthickness=1,
+        font=("Segoe UI", 9, "bold"), pady=6, cursor="hand2"
+    )
+    tab_freq_btn.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+
+    tab_bot_btn = tk.Button(
+        tab_bar, text="FREQBot", command=lambda: switch_tab("bot"),
+        bg=PANEL, fg=MUTED, activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 9, "bold"), pady=6, cursor="hand2"
+    )
+    tab_bot_btn.grid(row=0, column=1, sticky="nsew", padx=(4, 4))
+
+    tab_sync_btn = tk.Button(
+        tab_bar, text="FREQ Sync", command=lambda: switch_tab("sync"),
+        bg=PANEL, fg=MUTED, activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 9, "bold"), pady=6, cursor="hand2"
+    )
+    tab_sync_btn.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
+
+    # ==========================================================
+    # TAB 0 (LEFTMOST): FREQ Media Platform GitHub Analytics
+    # ==========================================================
+    freq_view = tk.Frame(container, bg=CARD)
+    freq_view.pack(fill="both", expand=True)
+
+    f_stats_primary = tk.Frame(freq_view, bg=CARD)
+    f_stats_primary.pack(fill="x", pady=(0, 8))
+    f_stats_primary.columnconfigure((0, 1, 2, 3), weight=1, uniform="fstat1")
+
+    def make_freq_tile(parent, col_idx: int, label_txt: str, init_val: str, padx: tuple[int, int], tip: str = ""):
+        tile = tk.Frame(parent, bg=TILE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
+        tile.grid(row=0, column=col_idx, sticky="nsew", padx=padx)
+        val_row = tk.Frame(tile, bg=TILE)
+        val_row.pack(fill="x")
+        c = tk.Canvas(val_row, width=8, height=8, bg=TILE, highlightthickness=0)
+        c.pack(side="left", padx=(0, 6), pady=(2, 0))
+        d = c.create_oval(1, 1, 7, 7, fill=DIM, outline="")
+        val = tk.Label(val_row, text=init_val, fg=TEXT, bg=TILE, font=("Segoe UI", 11, "bold"), anchor="w")
+        val.pack(side="left", fill="x", expand=True)
+        tk.Label(tile, text=label_txt, fg=DIM, bg=TILE, font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x", pady=(2, 0))
+        if tip:
+            attach_tooltip(tile, tip)
+        return val, c, d
+
+    f_dl_v, f_dl_c, f_dl_d = make_freq_tile(
+        f_stats_primary, 0, "TOTAL DOWNLOADS", "\u2014", (0, 4),
+        "Combined download count across all release assets (e.g., freq.exe, installers) published on GitHub."
+    )
+    f_rel_v, f_rel_c, f_rel_d = make_freq_tile(
+        f_stats_primary, 1, "VERSION UPDATES", "\u2014", (2, 2),
+        "Total number of versioned GitHub Releases published for FREQ over time."
+    )
+    f_lat_v, f_lat_c, f_lat_d = make_freq_tile(
+        f_stats_primary, 2, "LATEST RELEASE", "\u2014", (2, 2),
+        "Most recent release tag published on supermassive1/FREQ."
+    )
+    f_view_v, f_view_c, f_view_d = make_freq_tile(
+        f_stats_primary, 3, "14D REPO VIEWS", "\u2014", (4, 0),
+        "Total repository page views over the last 14 days. The '(Xu)' number shows unique visitors."
+    )
+
+    f_stats_sec = tk.Frame(freq_view, bg=CARD)
+    f_stats_sec.pack(fill="x", pady=(0, 10))
+    f_stats_sec.columnconfigure((0, 1, 2, 3), weight=1, uniform="fstat2")
+
+    def make_mini_tile(parent, col_idx: int, label_txt: str, init_val: str, padx: tuple[int, int], tip: str = ""):
+        tile = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=6)
+        tile.grid(row=0, column=col_idx, sticky="nsew", padx=padx)
+        tk.Label(tile, text=label_txt, fg=DIM, bg=PANEL, font=("Segoe UI", 7, "bold"), anchor="w").pack(side="left")
+        val = tk.Label(tile, text=init_val, fg=TEXT, bg=PANEL, font=("Segoe UI", 9, "bold"), anchor="e")
+        val.pack(side="right")
+        if tip:
+            attach_tooltip(tile, tip)
+        return val
+
+    f_stars_v = make_mini_tile(f_stats_sec, 0, "STARS", "\u2014", (0, 4), "Total GitHub stars on supermassive1/FREQ.")
+    f_forks_v = make_mini_tile(f_stats_sec, 1, "FORKS", "\u2014", (2, 2), "Total public forks of the FREQ repository.")
+    f_clones_v = make_mini_tile(f_stats_sec, 2, "14D CLONES", "\u2014", (2, 2), "Git clones in the last 14 days, with unique cloners shown in parentheses.")
+    f_commits_v = make_mini_tile(f_stats_sec, 3, "COMMITS", "\u2014", (4, 0), "Total Git commit count on the current branch in your local freq-repo.")
+
+    rel_tbl_hdr = tk.Frame(freq_view, bg=CARD)
+    rel_tbl_hdr.pack(fill="x", pady=(0, 5))
+    tk.Label(rel_tbl_hdr, text="RELEASE HISTORY & DOWNLOADS", fg=MUTED, bg=CARD, font=("Segoe UI", 8, "bold")).pack(side="left")
+    f_avg_lbl = tk.Label(rel_tbl_hdr, text=FREQ_SLUG, fg=DIM, bg=CARD, font=("Segoe UI", 8))
+    f_avg_lbl.pack(side="right")
+
+    f_tbl_wrap = tk.Frame(freq_view, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
+    f_tbl_wrap.pack(fill="both", expand=True, pady=(0, 10))
+
+    f_cols = ("version", "published", "downloads", "assets", "top_asset")
+    f_tree = ttk.Treeview(f_tbl_wrap, columns=f_cols, show="headings", style="Freq.Treeview", selectmode="browse")
+    f_tree.heading("version", text="Version", anchor="w")
+    f_tree.heading("published", text="Published", anchor="w")
+    f_tree.heading("downloads", text="Downloads", anchor="w")
+    f_tree.heading("assets", text="Assets", anchor="w")
+    f_tree.heading("top_asset", text="Release Notes", anchor="w")
+
+    f_tree.column("version", width=int(105 * dpi_scale), anchor="w")
+    f_tree.column("published", width=int(155 * dpi_scale), anchor="w")
+    f_tree.column("downloads", width=int(95 * dpi_scale), anchor="w")
+    f_tree.column("assets", width=int(75 * dpi_scale), anchor="w")
+    f_tree.column("top_asset", width=int(360 * dpi_scale), anchor="w")
+
+    f_tree.tag_configure("latest", foreground=SKY_SOFT)
+    f_tree.tag_configure("normal", foreground=TEXT)
+
+    f_scroll = tk.Scrollbar(f_tbl_wrap, orient="vertical", command=f_tree.yview)
+    f_tree.configure(yscrollcommand=f_scroll.set)
+    f_tree.pack(side="left", fill="both", expand=True)
+    f_scroll.pack(side="right", fill="y")
+
+    release_notes_map: dict[str, dict] = {}
+    notes_popup_ref = {"win": None}
+
+    def open_release_notes_popup(tag: str):
+        info = release_notes_map.get(tag)
+        if not info:
+            return
+        win = notes_popup_ref.get("win")
+        if win is not None and win.winfo_exists():
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        win = tk.Toplevel(root)
+        notes_popup_ref["win"] = win
+        win.title(f"FREQ {info['tag']} — Release Notes")
+        win.configure(bg=CARD)
+        w_px = int(560 * dpi_scale)
+        h_px = int(400 * dpi_scale)
+        rx = root.winfo_rootx() + max(24, (root.winfo_width() - w_px) // 2)
+        ry = root.winfo_rooty() + max(24, (root.winfo_height() - h_px) // 2)
+        win.geometry(f"{w_px}x{h_px}+{rx}+{ry}")
+        win.minsize(int(440 * dpi_scale), int(300 * dpi_scale))
+        win.transient(root)
+
+        wrap = tk.Frame(win, bg=CARD, padx=14, pady=12)
+        wrap.pack(fill="both", expand=True)
+
+        hdr = tk.Frame(wrap, bg=CARD)
+        hdr.pack(fill="x", pady=(0, 8))
+        tk.Label(hdr, text=f"FREQ {info['tag']}", fg=SKY_SOFT, bg=CARD, font=("Segoe UI", 12, "bold")).pack(side="left")
+        meta_txt = f"Published {info['published']}  \u2022  {info['downloads']} downloads  \u2022  {info['assets']} assets"
+        tk.Label(hdr, text=meta_txt, fg=MUTED, bg=CARD, font=("Segoe UI", 8)).pack(side="right", pady=(4, 0))
+
+        body_box = tk.Frame(wrap, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=8, pady=8)
+        body_box.pack(fill="both", expand=True, pady=(0, 10))
+        txt = tk.Text(
+            body_box, bg=PANEL, fg=TEXT, font=("Segoe UI", 9),
+            relief="flat", highlightthickness=0, wrap="word", padx=6, pady=4
+        )
+        sb = tk.Scrollbar(body_box, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        txt.insert("1.0", info["full_notes"])
+        txt.config(state="disabled")
+
+        foot = tk.Frame(wrap, bg=CARD)
+        foot.pack(fill="x")
+        close_btn = tk.Button(
+            foot, text="Close", command=win.destroy,
+            bg=BTN, fg=TEXT, activebackground=BTN_HOVER, activeforeground=TEXT,
+            relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+            font=("Segoe UI", 8, "bold"), padx=12, pady=5, cursor="hand2"
+        )
+        close_btn.pack(side="right")
+        add_hover(close_btn, BTN, BTN_HOVER)
+
+        gh_btn = tk.Button(
+            foot, text="Open on GitHub", command=lambda u=info["url"]: webbrowser.open(u),
+            bg=SKY, fg="#071018", activebackground=SKY_SOFT, activeforeground="#071018",
+            relief="flat", bd=0, highlightbackground=SKY_SOFT, highlightthickness=1,
+            font=("Segoe UI", 8, "bold"), padx=12, pady=5, cursor="hand2"
+        )
+        gh_btn.pack(side="right", padx=(0, 8))
+        add_hover(gh_btn, SKY, SKY_SOFT, "#071018", "#071018")
+
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.lift()
+        win.focus_force()
+
+    def _on_f_tree_click(event):
+        row_id = f_tree.identify_row(event.y)
+        if not row_id:
+            return
+        vals = f_tree.item(row_id, "values")
+        if vals and vals[0]:
+            open_release_notes_popup(str(vals[0]))
+
+    f_tree.bind("<ButtonRelease-1>", _on_f_tree_click)
+
+    f_bottom = tk.Frame(freq_view, bg=CARD)
+    f_bottom.pack(fill="x")
+
+    f_meta_lbl = tk.Label(f_bottom, text=f"Loading {FREQ_SLUG} telemetry...", fg=MUTED, bg=CARD, font=("Segoe UI", 8), anchor="w")
+    f_meta_lbl.pack(side="left", fill="x", expand=True)
+
+    def _gh_api_json(endpoint: str):
+        try:
+            res = subprocess.run(
+                ["gh", "api", endpoint],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=NO_WIN
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return json.loads(res.stdout)
+        except Exception:
+            pass
+        return None
+
+    def refresh_freq_stats():
+        nonlocal stats_loading
+        if stats_loading:
+            return
+        stats_loading = True
+        f_ref_btn.config(text="Refreshing...", state="disabled", bg=BTN, fg=MUTED)
+        f_meta_lbl.config(text=f"Fetching live GitHub stats for {FREQ_SLUG}...")
+
+        def _worker():
+            nonlocal stats_loading
+            try:
+                repo = _gh_api_json(f"repos/{FREQ_SLUG}") or {}
+                releases = _gh_api_json(f"repos/{FREQ_SLUG}/releases?per_page=100")
+                if not isinstance(releases, list):
+                    releases = []
+                views = _gh_api_json(f"repos/{FREQ_SLUG}/traffic/views") or {}
+                clones = _gh_api_json(f"repos/{FREQ_SLUG}/traffic/clones") or {}
+
+                total_commits = "\u2014"
+                r_dir = repo_dir_var.get().strip()
+                if os.path.isdir(os.path.join(r_dir, ".git")):
+                    try:
+                        cr = subprocess.run(
+                            ["git", "rev-list", "--count", "HEAD"],
+                            cwd=r_dir, capture_output=True, text=True, timeout=5, creationflags=NO_WIN
+                        )
+                        if cr.returncode == 0 and cr.stdout.strip().isdigit():
+                            total_commits = f"{int(cr.stdout.strip()):,}"
+                    except Exception:
+                        pass
+
+                total_dl = 0
+                rows = []
+                known_notes = {
+                    "v0.4.85": (
+                        "Zero-AI Music Gate: hard-blocked AI-generated tracks, synthetic bands, and AI covers across search, radio, and playback.",
+                        "Zero-AI Music Gate (Human-Only Audio)\n\n"
+                        "• Added a central is_ai_generated_music() filter in src-tauri/src/api.rs blocking Suno, Udio, Riffusion, Boomy, AI covers, and synthetic artist personas.\n"
+                        "• Enforced the gate across zero-quota search, genre-coherent radio/recommendations, and playback track resolution.\n"
+                        "• Ensures FREQ only recommends and streams genuine, human-composed music."
+                    ),
+                    "v0.4.84": (
+                        "Hard-blocked reaction/review videos & prioritized Topic album tracks with strict duration matching.",
+                        "Strict Album-Version Resolution\n\n"
+                        "• Added hard rejection for reaction videos, song/album reviews, Patreon requests, breakdowns, teasers, and covers in resolve_video_id_for_track().\n"
+                        "• Prioritized YouTube auto-generated Topic channels before general search.\n"
+                        "• Enforced a tight duration window (±20% / ±25s) against verified track lengths so full album versions play."
+                    ),
+                    "v0.4.83": (
+                        "Duration-verified YouTube track resolution so full album versions play instead of short clips or teasers.",
+                        "Duration-Verified Playback Resolution\n\n"
+                        "• Implemented resolve_video_id_for_track() using zero-quota candidate scoring against expected track duration.\n"
+                        "• Wired duration_sec from Discography & collection tracks into select_track_internal() in main.rs.\n"
+                        "• Eliminated short teaser/preview mismatches when starting tracks from album views."
+                    ),
+                    "v0.4.82": (
+                        "Code audit cleanup: fixed player.rs iterator hang risk and resolved 31 Rust Clippy lints.",
+                        "Codebase Audit & Stability Pass\n\n"
+                        "• Fixed potential infinite-loop hang risk in src-tauri/src/player.rs (reader.lines().flatten() -> map_while(Result::ok)).\n"
+                        "• Applied 31 Rust Clippy optimizations across api.rs, storage.rs, importer.rs, updater.rs, and main.rs.\n"
+                        "• Verified zero unsafe unwrap() calls on network or user input."
+                    ),
+                    "v0.4.81": (
+                        "Discography-style Now Playing tracklist, instant Settings theme switching, and compact Top 50 Library artists.",
+                        "UI Polish & Speed Improvements\n\n"
+                        "• Redesigned Now Playing with a numbered album tracklist, durations, and active-track highlight.\n"
+                        "• Eliminated 1–1.5s Settings theme-switch lag via optimistic immediate DOM updates.\n"
+                        "• Expanded Library -> Your Artists from Top 5 to a compact Top 50 grid."
+                    ),
+                    "v0.4.80": (
+                        "Discography playback sync fixes and Library artist/playlist layout refinements.",
+                        "Discography & Library Refinements\n\n"
+                        "• Improved track metadata syncing between Artist Discography views and the active playback queue.\n"
+                        "• Refined Library shelf spacing and artist card presentation."
+                    ),
+                }
+
+                def _clean_md(text: str) -> str:
+                    t = (text or "").replace("\u00e2\u20ac\u201d", "\u2014").replace("\u00e2\u20ac\u201c", "\u2013").replace("\u00e2\u20ac\u00a2", "\u2022").replace("\u00e2\u20ac\u2122", "'")
+                    t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", t)
+                    t = t.replace("**", "").replace("__", "").replace("`", "")
+                    return t
+
+                notes_snapshot = {}
+                for idx_r, rel in enumerate(releases):
+                    tag = rel.get("tag_name") or rel.get("name") or "\u2014"
+                    pub_raw = (rel.get("published_at") or rel.get("created_at") or "")[:19].replace("T", " ")
+                    assets = rel.get("assets") or []
+                    rel_dl = sum(int(a.get("download_count") or 0) for a in assets)
+                    total_dl += rel_dl
+
+                    raw_body = _clean_md((rel.get("body") or "").strip())
+                    tag_low = tag.lower()
+                    is_stale_fallback = (
+                        "all notable feature updates" in raw_body.lower()
+                        and tag_low not in raw_body.lower()
+                    )
+
+                    if tag_low in known_notes and (is_stale_fallback or not raw_body):
+                        summary, full_notes = known_notes[tag_low]
+                    elif is_stale_fallback or not raw_body:
+                        summary = f"FREQ {tag} Windows release build, bug fixes, and stability improvements."
+                        full_notes = f"FREQ {tag}\n\n• Automated Windows release build and stability updates."
+                    else:
+                        cleaned_lines = []
+                        for ln in raw_body.splitlines():
+                            s = re.sub(r"^\s*([#>*\-•]+\s*)+", "", ln).strip()
+                            low = s.lower()
+                            if not s or low.startswith(("sha256", "full changelog", "checksum", "automated", "freq release notes")):
+                                continue
+                            s = re.sub(r"^\[?v?\d+\.\d+\.\d+\]?\s*[\u2014\u2013\-]\s*\d{4}-\d{2}-\d{2}\s*", "", s).strip()
+                            if s:
+                                cleaned_lines.append(s)
+                        if cleaned_lines:
+                            summary = cleaned_lines[0]
+                            if len(summary) < 65 and len(cleaned_lines) > 1:
+                                summary = f"{summary} — {cleaned_lines[1]}"
+                            full_notes = "\n".join(
+                                (f"• {c}" if i > 0 else c + "\n") for i, c in enumerate(cleaned_lines)
+                            )
+                        else:
+                            summary = f"FREQ {tag} Windows release build & stability updates."
+                            full_notes = summary
+
+                    if len(summary) > 155:
+                        summary = summary[:152].rstrip(" ,;:-") + "..."
+
+                    notes_snapshot[tag] = {
+                        "tag": tag,
+                        "published": pub_raw or "\u2014",
+                        "downloads": f"{rel_dl:,}",
+                        "assets": str(len(assets)),
+                        "summary": summary,
+                        "full_notes": full_notes,
+                        "url": rel.get("html_url") or f"https://github.com/{FREQ_SLUG}/releases/tag/{tag}",
+                    }
+                    rows.append((tag, pub_raw or "\u2014", f"{rel_dl:,}", str(len(assets)), summary, idx_r == 0))
+                rel_count = len(releases)
+                latest_tag = rows[0][0] if rows else "None"
+                stars = repo.get("stargazers_count")
+                forks = repo.get("forks_count")
+                size_kb = repo.get("size")
+                pushed = (repo.get("pushed_at") or "")[:10]
+                v_cnt = views.get("count")
+                v_uniq = views.get("uniques")
+                c_cnt = clones.get("count")
+                c_uniq = clones.get("uniques")
+
+                def _apply():
+                    f_dl_v.config(text=f"{total_dl:,}", fg=SKY if total_dl > 0 else TEXT)
+                    f_dl_c.itemconfig(f_dl_d, fill=SKY if total_dl > 0 else DIM)
+
+                    f_rel_v.config(text=f"{rel_count:,}", fg=TEXT)
+                    f_rel_c.itemconfig(f_rel_d, fill=GREEN if rel_count > 0 else DIM)
+
+                    f_lat_v.config(text=latest_tag, fg=SKY_SOFT if latest_tag != "None" else MUTED)
+                    f_lat_c.itemconfig(f_lat_d, fill=SKY if latest_tag != "None" else DIM)
+
+                    if v_cnt is not None:
+                        f_view_v.config(text=f"{v_cnt:,} ({v_uniq or 0}u)", fg=TEXT)
+                        f_view_c.itemconfig(f_view_d, fill=GREEN if v_cnt > 0 else DIM)
+                    else:
+                        f_view_v.config(text="N/A", fg=MUTED)
+                        f_view_c.itemconfig(f_view_d, fill=DIM)
+
+                    f_stars_v.config(text=f"{stars:,}" if stars is not None else "\u2014", fg=AMBER if (stars or 0) > 0 else TEXT)
+                    f_forks_v.config(text=f"{forks:,}" if forks is not None else "\u2014")
+                    f_clones_v.config(text=f"{c_cnt:,} ({c_uniq or 0}u)" if c_cnt is not None else "N/A")
+                    f_commits_v.config(text=total_commits)
+
+                    avg_dl = round(total_dl / rel_count, 1) if rel_count else 0.0
+                    f_avg_lbl.config(text=f"{FREQ_SLUG}  \u2022  Avg {avg_dl} downloads/release")
+
+                    release_notes_map.clear()
+                    release_notes_map.update(notes_snapshot)
+                    for item in f_tree.get_children():
+                        f_tree.delete(item)
+                    for tag, pub, dl_s, ac_s, top_t, is_lat in rows:
+                        f_tree.insert("", "end", values=(tag, pub, dl_s, ac_s, top_t), tags=("latest" if is_lat else "normal",))
+
+                    sz_mb = f"{round(size_kb / 1024, 1)} MB" if size_kb is not None else "\u2014"
+                    p_txt = f"Last push {pushed}" if pushed else "GitHub synced"
+                    f_meta_lbl.config(text=f"{FREQ_SLUG}  \u2022  {p_txt}  \u2022  Repo {sz_mb}")
+
+                root.after(0, _apply)
+            finally:
+                stats_loading = False
+                root.after(0, lambda: f_ref_btn.config(text="Refresh Stats", state="normal", bg=SKY, fg="#071018"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    f_gh_btn = tk.Button(
+        f_bottom, text="Open GitHub", command=lambda: webbrowser.open(f"https://github.com/{FREQ_SLUG}"),
+        bg=BTN, fg=TEXT, activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 8, "bold"), padx=11, pady=6, cursor="hand2"
+    )
+    f_gh_btn.pack(side="right", padx=(6, 0))
+    add_hover(f_gh_btn, BTN, BTN_HOVER)
+
+    f_rel_btn = tk.Button(
+        f_bottom, text="Releases", command=lambda: webbrowser.open(f"https://github.com/{FREQ_SLUG}/releases"),
+        bg=BTN, fg=TEXT, activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 8, "bold"), padx=11, pady=6, cursor="hand2"
+    )
+    f_rel_btn.pack(side="right", padx=(6, 0))
+    add_hover(f_rel_btn, BTN, BTN_HOVER)
+
+    f_ref_btn = tk.Button(
+        f_bottom, text="Refresh Stats", command=refresh_freq_stats,
+        bg=SKY, fg="#071018", activebackground=SKY_SOFT, activeforeground="#071018",
+        relief="flat", bd=0, highlightbackground=SKY_SOFT, highlightthickness=1,
+        font=("Segoe UI", 9, "bold"), padx=14, pady=6, cursor="hand2"
+    )
+    f_ref_btn.pack(side="right")
+    add_hover(f_ref_btn, SKY, SKY_SOFT, "#071018", "#071018")
+    attach_tooltip(rel_tbl_hdr, "Per-version breakdown of every published FREQ release, its asset count, and most downloaded file.")
+    attach_tooltip(f_gh_btn, "Open supermassive1/FREQ in your default web browser.", include_children=False)
+    attach_tooltip(f_rel_btn, "Open the GitHub Releases page for FREQ.", include_children=False)
+    attach_tooltip(f_ref_btn, "Fetch the latest download counts, traffic, and release history from GitHub.", include_children=False)
+
+    # ==========================================================
+    # TAB 1: FREQBot View (unchanged functionality)
+    # ==========================================================
+    bot_view = tk.Frame(container, bg=CARD)
+
+    stats_strip = tk.Frame(bot_view, bg=CARD)
+    stats_strip.pack(fill="x", pady=(0, 12))
     stats_strip.columnconfigure((0, 1, 2, 3), weight=1, uniform="stat")
 
     def make_stat_tile(col_idx: int, label_txt: str, init_val: str, padx: tuple[int, int]):
-        tile = tk.Frame(stats_strip, bg=TILE, highlightbackground=BORDER, highlightthickness=1, padx=8, pady=7)
+        tile = tk.Frame(stats_strip, bg=TILE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
         tile.grid(row=0, column=col_idx, sticky="nsew", padx=padx)
         val_row = tk.Frame(tile, bg=TILE)
         val_row.pack(fill="x")
@@ -2430,19 +3061,18 @@ def build_widget():
         tk.Label(tile, text=label_txt, fg=DIM, bg=TILE, font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x", pady=(2, 0))
         return val, c, d
 
-    stat_servers_lbl, stat_srv_c, stat_srv_d = make_stat_tile(0, "SERVERS", "0", (0, 3))
+    stat_servers_lbl, stat_srv_c, stat_srv_d = make_stat_tile(0, "SERVERS", "0", (0, 4))
     stat_active_lbl, stat_act_c, stat_act_d = make_stat_tile(1, "ACTIVE", "0", (2, 2))
     stat_listeners_lbl, stat_lst_c, stat_lst_d = make_stat_tile(2, "LISTENING", "0", (2, 2))
-    stat_bridge_lbl, stat_br_c, stat_br_d = make_stat_tile(3, "BRIDGE", "Waiting", (3, 0))
+    stat_bridge_lbl, stat_br_c, stat_br_d = make_stat_tile(3, "BRIDGE", "Waiting", (4, 0))
 
-    # Connected Servers section
-    srv_hdr = tk.Frame(container, bg=CARD)
+    srv_hdr = tk.Frame(bot_view, bg=CARD)
     srv_hdr.pack(fill="x", pady=(0, 5))
     tk.Label(srv_hdr, text="CONNECTED SERVERS", fg=MUTED, bg=CARD, font=("Segoe UI", 8, "bold")).pack(side="left")
-    tk.Label(srv_hdr, text="Click server to target  •  Click logo to set icon", fg=DIM, bg=CARD, font=("Segoe UI", 8)).pack(side="right")
+    tk.Label(srv_hdr, text="Click server to target", fg=DIM, bg=CARD, font=("Segoe UI", 8)).pack(side="right")
 
-    srv_outer = tk.Frame(container, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, height=int(160 * dpi_scale))
-    srv_outer.pack(fill="x", pady=(0, 13))
+    srv_outer = tk.Frame(bot_view, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, height=int(240 * dpi_scale))
+    srv_outer.pack(fill="both", expand=True, pady=(0, 12))
     srv_outer.pack_propagate(False)
 
     srv_canvas = tk.Canvas(srv_outer, bg=PANEL, highlightthickness=0)
@@ -2462,8 +3092,7 @@ def build_widget():
     srv_canvas.bind("<Enter>", lambda _e: srv_canvas.bind_all("<MouseWheel>", _on_mousewheel))
     srv_canvas.bind("<Leave>", lambda _e: srv_canvas.unbind_all("<MouseWheel>"))
 
-    # Bottom action bar
-    bottom = tk.Frame(container, bg=CARD)
+    bottom = tk.Frame(bot_view, bg=CARD)
     bottom.pack(fill="x")
 
     stop_btn = tk.Button(
@@ -2499,29 +3128,22 @@ def build_widget():
             return
         with state_lock:
             is_off = state["off_air"]
-        if is_off:
-            power_btn.config(bg=SKY_SOFT, fg="#071018")
-        else:
-            power_btn.config(bg=RED_HOVER, fg="#ffffff")
+        power_btn.config(bg=SKY_SOFT if is_off else RED_HOVER, fg="#071018" if is_off else "#ffffff")
 
     def _power_leave(_e):
         if power_btn["state"] == "disabled":
             return
         with state_lock:
             is_off = state["off_air"]
-        if is_off:
-            power_btn.config(bg=SKY, fg="#071018")
-        else:
-            power_btn.config(bg=RED_BG, fg="#fca5a5")
+        power_btn.config(bg=SKY if is_off else RED_BG, fg="#071018" if is_off else "#fca5a5")
 
     power_btn.bind("<Enter>", _power_enter)
     power_btn.bind("<Leave>", _power_leave)
 
-    # Collapsible logs drawer
-    log_frame = tk.Frame(root, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
-    log_hdr = tk.Frame(log_frame, bg=CARD)
+    log_frame = tk.Frame(bot_view, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
+    log_hdr = tk.Frame(log_frame, bg=PANEL)
     log_hdr.pack(fill="x", pady=(0, 6))
-    tk.Label(log_hdr, text="SYSTEM LOGS  •  per-server in #freq-bot-logs", fg=MUTED, bg=CARD, font=("Segoe UI", 8, "bold")).pack(side="left")
+    tk.Label(log_hdr, text="SYSTEM LOGS  \u2022  per-server in #freq-bot-logs", fg=MUTED, bg=PANEL, font=("Segoe UI", 8, "bold")).pack(side="left")
 
     clr_btn = tk.Button(
         log_hdr, text="Clear", command=clear_logs, bg=BTN, fg=MUTED,
@@ -2556,11 +3178,385 @@ def build_widget():
     log_text.tag_config("err", foreground="#fca5a5")
     log_text.tag_config("info", foreground=MUTED)
 
+    # ==========================================================
+    # TAB 2: FREQ Sync View (Full Sync Hub Parity)
+    # ==========================================================
+    sync_view = tk.Frame(container, bg=CARD)
+
+    paths_box = tk.Frame(sync_view, bg=CARD)
+    paths_box.pack(fill="x", pady=(0, 8))
+
+    def browse_watch():
+        d = filedialog.askdirectory(title="Select Watch Folder", initialdir=watch_dir_var.get())
+        if d:
+            watch_dir_var.set(d)
+            refresh_sync_hub()
+
+    def browse_repo():
+        d = filedialog.askdirectory(title="Select Repo Folder", initialdir=repo_dir_var.get())
+        if d:
+            repo_dir_var.set(d)
+            refresh_sync_hub()
+
+    def make_path_row(label_txt: str, var: tk.StringVar, cmd):
+        r = tk.Frame(paths_box, bg=CARD)
+        r.pack(fill="x", pady=3)
+        tk.Label(r, text=label_txt, fg=MUTED, bg=CARD, font=("Segoe UI", 9), width=12, anchor="w").pack(side="left")
+        ent = tk.Entry(
+            r, textvariable=var, bg=PANEL, fg=TEXT, insertbackground=SKY,
+            relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+            font=("Segoe UI", 9)
+        )
+        ent.pack(side="left", fill="x", expand=True, padx=(0, 8), ipady=4)
+        b = tk.Button(
+            r, text="Browse...", command=cmd, bg=BTN, fg=TEXT,
+            activebackground=BTN_HOVER, activeforeground=TEXT,
+            relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+            font=("Segoe UI", 8, "bold"), padx=12, pady=3, cursor="hand2"
+        )
+        b.pack(side="right")
+        add_hover(b, BTN, BTN_HOVER)
+
+    make_path_row("Watch folder:", watch_dir_var, browse_watch)
+    make_path_row("Repo folder:", repo_dir_var, browse_repo)
+
+    subtab_bar = tk.Frame(sync_view, bg=CARD)
+    subtab_bar.pack(fill="x", pady=(4, 6))
+
+    def switch_sync_subtab(name: str):
+        sync_subtab.set(name)
+        if name == "archives":
+            commits_frame.pack_forget()
+            archives_frame.pack(fill="both", expand=True)
+            sub_arch_btn.config(bg=SKY, fg="#071018", highlightbackground=SKY_SOFT)
+            sub_comm_btn.config(bg=BTN, fg=MUTED, highlightbackground=BORDER)
+        else:
+            archives_frame.pack_forget()
+            commits_frame.pack(fill="both", expand=True)
+            sub_comm_btn.config(bg=SKY, fg="#071018", highlightbackground=SKY_SOFT)
+            sub_arch_btn.config(bg=BTN, fg=MUTED, highlightbackground=BORDER)
+
+    sub_arch_btn = tk.Button(
+        subtab_bar, text="Build Archives", command=lambda: switch_sync_subtab("archives"),
+        bg=SKY, fg="#071018", activebackground=SKY_SOFT, activeforeground="#071018",
+        relief="flat", bd=0, highlightbackground=SKY_SOFT, highlightthickness=1,
+        font=("Segoe UI", 9, "bold"), padx=14, pady=4, cursor="hand2"
+    )
+    sub_arch_btn.pack(side="left", padx=(0, 6))
+
+    sub_comm_btn = tk.Button(
+        subtab_bar, text="GitHub Commits", command=lambda: switch_sync_subtab("commits"),
+        bg=BTN, fg=MUTED, activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 9, "bold"), padx=14, pady=4, cursor="hand2"
+    )
+    sub_comm_btn.pack(side="left")
+
+    table_holder = tk.Frame(sync_view, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, height=int(145 * dpi_scale))
+    table_holder.pack(fill="x", expand=False, pady=(0, 8))
+    table_holder.pack_propagate(False)
+
+    archives_frame = tk.Frame(table_holder, bg=PANEL)
+    archives_frame.pack(fill="both", expand=True)
+
+    arch_cols = ("archive", "version", "github", "size", "downloaded")
+    arch_tree = ttk.Treeview(archives_frame, columns=arch_cols, show="headings", style="Freq.Treeview", selectmode="browse")
+    arch_tree.heading("archive", text="Archive", anchor="w")
+    arch_tree.heading("version", text="Version", anchor="w")
+    arch_tree.heading("github", text="GitHub", anchor="w")
+    arch_tree.heading("size", text="Size", anchor="w")
+    arch_tree.heading("downloaded", text="Downloaded", anchor="w")
+
+    arch_tree.column("archive", width=int(275 * dpi_scale), anchor="w")
+    arch_tree.column("version", width=int(90 * dpi_scale), anchor="w")
+    arch_tree.column("github", width=int(95 * dpi_scale), anchor="w")
+    arch_tree.column("size", width=int(85 * dpi_scale), anchor="w")
+    arch_tree.column("downloaded", width=int(165 * dpi_scale), anchor="w")
+
+    arch_tree.tag_configure("pushed", foreground=GREEN)
+    arch_tree.tag_configure("pending", foreground=AMBER)
+
+    arch_scroll = tk.Scrollbar(archives_frame, orient="vertical", command=arch_tree.yview)
+    arch_tree.configure(yscrollcommand=arch_scroll.set)
+    arch_tree.pack(side="left", fill="both", expand=True)
+    arch_scroll.pack(side="right", fill="y")
+
+    commits_frame = tk.Frame(table_holder, bg=PANEL)
+    comm_cols = ("sha", "message", "date")
+    comm_tree = ttk.Treeview(commits_frame, columns=comm_cols, show="headings", style="Freq.Treeview", selectmode="browse")
+    comm_tree.heading("sha", text="Commit", anchor="w")
+    comm_tree.heading("message", text="Message", anchor="w")
+    comm_tree.heading("date", text="Date", anchor="w")
+
+    comm_tree.column("sha", width=int(95 * dpi_scale), anchor="w")
+    comm_tree.column("message", width=int(455 * dpi_scale), anchor="w")
+    comm_tree.column("date", width=int(160 * dpi_scale), anchor="w")
+
+    comm_scroll = tk.Scrollbar(commits_frame, orient="vertical", command=comm_tree.yview)
+    comm_tree.configure(yscrollcommand=comm_scroll.set)
+    comm_tree.pack(side="left", fill="both", expand=True)
+    comm_scroll.pack(side="right", fill="y")
+
+    mid_bar = tk.Frame(sync_view, bg=CARD)
+    mid_bar.pack(fill="x", pady=(0, 8))
+
+    left_meta = tk.Frame(mid_bar, bg=CARD)
+    left_meta.pack(side="left", fill="x", expand=True)
+
+    skip_chk = tk.Checkbutton(
+        left_meta, text="Push only (skip download/launch)", variable=skip_launch_var,
+        bg=CARD, fg=TEXT, selectcolor=PANEL, activebackground=CARD, activeforeground=TEXT,
+        font=("Segoe UI", 9), highlightthickness=0, bd=0, cursor="hand2"
+    )
+    skip_chk.pack(anchor="w")
+
+    sync_summary_lbl = tk.Label(left_meta, text="Loading local archives & GitHub status...", fg=MUTED, bg=CARD, font=("Segoe UI", 8), anchor="w")
+    sync_summary_lbl.pack(anchor="w", pady=(2, 0))
+
+    right_btns = tk.Frame(mid_bar, bg=CARD)
+    right_btns.pack(side="right")
+
+    def sync_log(msg: str, tag: str = "info"):
+        def _ins():
+            sync_console.config(state="normal")
+            sync_console.insert("end", msg.rstrip("\r\n") + "\n", tag)
+            sync_console.see("end")
+            sync_console.config(state="disabled")
+        root.after(0, _ins)
+
+    def refresh_sync_hub():
+        def _worker():
+            w_dir = watch_dir_var.get().strip()
+            r_dir = repo_dir_var.get().strip()
+
+            zips = []
+            if os.path.isdir(w_dir):
+                for p in glob.glob(os.path.join(w_dir, "freq-v*-cloud*.zip")):
+                    try:
+                        st = os.stat(p)
+                        zips.append((p, os.path.basename(p), _parse_archive_version(os.path.basename(p)), st.st_size, st.st_mtime))
+                    except Exception:
+                        pass
+                zips.sort(key=lambda x: x[4], reverse=True)
+
+            pushed_tags = set()
+            release_count = 0
+            try:
+                res = subprocess.run(
+                    ["gh", "release", "list", "--repo", FREQ_SLUG, "--limit", "50", "--json", "tagName"],
+                    capture_output=True, text=True, timeout=8, creationflags=NO_WIN
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    data = json.loads(res.stdout)
+                    for item in data:
+                        t = (item.get("tagName") or "").strip()
+                        if t:
+                            pushed_tags.add(t.lower())
+                    release_count = len(pushed_tags)
+            except Exception:
+                pass
+
+            if not pushed_tags and os.path.isdir(os.path.join(r_dir, ".git")):
+                try:
+                    res = subprocess.run(["git", "tag"], cwd=r_dir, capture_output=True, text=True, timeout=5, creationflags=NO_WIN)
+                    for t in res.stdout.splitlines():
+                        if t.strip():
+                            pushed_tags.add(t.strip().lower())
+                    release_count = len(pushed_tags)
+                except Exception:
+                    pass
+
+            commits = []
+            if os.path.isdir(os.path.join(r_dir, ".git")):
+                try:
+                    res = subprocess.run(
+                        ["git", "log", "-n", "30", "--pretty=format:%h|%s|%ci"],
+                        cwd=r_dir, capture_output=True, text=True, timeout=5, creationflags=NO_WIN
+                    )
+                    for ln in res.stdout.splitlines():
+                        parts = ln.split("|", 2)
+                        if len(parts) == 3:
+                            commits.append((parts[0], parts[1], parts[2][:19]))
+                except Exception:
+                    pass
+
+            def _apply():
+                archive_rows_map.clear()
+                for item in arch_tree.get_children():
+                    arch_tree.delete(item)
+                for full_p, name, ver, sz, mt in zips:
+                    is_pushed = ver.lower() in pushed_tags
+                    gh_txt = "\u2713 Pushed" if is_pushed else "Pending"
+                    sz_txt = f"{round(sz / 1024, 1)} KB"
+                    dt_txt = datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M:%S")
+                    iid = arch_tree.insert("", "end", values=(name, ver, gh_txt, sz_txt, dt_txt), tags=("pushed" if is_pushed else "pending",))
+                    archive_rows_map[iid] = full_p
+                children = arch_tree.get_children()
+                if children:
+                    arch_tree.selection_set(children[0])
+
+                for item in comm_tree.get_children():
+                    comm_tree.delete(item)
+                for sha, msg, dt in commits:
+                    comm_tree.insert("", "end", values=(sha, msg, dt))
+
+                sync_summary_lbl.config(text=f"{len(zips)} local archive(s) | {release_count} releases, {len(commits)} commits")
+
+            root.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def open_watch_folder():
+        target = watch_dir_var.get().strip()
+        if os.path.isdir(target):
+            os.startfile(target)
+
+    def launch_bot_sync():
+        bot_sync = os.path.join(BASE_DIR, "sync-freqbot.ps1")
+        if not os.path.exists(bot_sync):
+            show_toast("Missing Script", "sync-freqbot.ps1 not found in FREQBot folder.", "err")
+            return
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bot_sync], cwd=BASE_DIR)
+
+    def run_push_to_github():
+        nonlocal sync_running
+        if sync_running:
+            return
+        script = os.path.join(BASE_DIR, "sync-freq.ps1")
+        if not os.path.exists(script):
+            show_toast("Missing Script", f"Not found: {script}", "err")
+            return
+
+        sel = arch_tree.selection()
+        zip_path = archive_rows_map.get(sel[0], "") if sel else ""
+        r_dir = repo_dir_var.get().strip()
+
+        sync_running = True
+        push_gh_btn.config(text="Pushing...", state="disabled", bg=BTN, fg=AMBER, disabledforeground=AMBER)
+        sync_banner_lbl.config(text=f"Pushing {os.path.basename(zip_path) if zip_path else 'latest archive'} to GitHub...", fg=AMBER)
+        sync_log(f"=== Pushing {os.path.basename(zip_path) if zip_path else 'latest build'} ===", "ok")
+
+        def _worker():
+            nonlocal sync_running
+            try:
+                cmd = [
+                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", script, "-RepoDir", r_dir
+                ]
+                if zip_path and os.path.exists(zip_path):
+                    cmd += ["-ZipPath", zip_path]
+                if skip_launch_var.get():
+                    cmd.append("-SkipLaunch")
+
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=r_dir if os.path.isdir(r_dir) else BASE_DIR,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    creationflags=NO_WIN,
+                )
+                for line in proc.stdout:
+                    low = line.lower()
+                    tag = "err" if ("throw" in low or "mismatch" in low or "error" in low or "failed" in low) else ("ok" if ("[1/4]" in line or "[2/4]" in line or "[3/4]" in line or "[4/4]" in line or "verified" in low or "launching" in low) else "info")
+                    sync_log(line, tag)
+                rc = proc.wait()
+                if rc == 0:
+                    sync_log("=== Push & Build Complete ===", "ok")
+                    root.after(0, lambda: sync_banner_lbl.config(text="Build succeeded and verified. Studio idle.", fg=GREEN))
+                    root.after(0, lambda: show_toast("FREQ Sync Complete", "Build pushed and verified.", "ok"))
+                else:
+                    sync_log(f"=== Sync exited with code {rc} ===", "err")
+                    root.after(0, lambda: sync_banner_lbl.config(text=f"Sync failed (exit {rc}). Check output below.", fg="#fca5a5"))
+                    root.after(0, lambda: show_toast("FREQ Sync Failed", "Check Sync Output for details.", "err"))
+            except Exception as e:
+                sync_log(f"Error: {e}", "err")
+                root.after(0, lambda: sync_banner_lbl.config(text=f"Error: {e}", fg="#fca5a5"))
+            finally:
+                sync_running = False
+                root.after(0, lambda: push_gh_btn.config(text="Push to GitHub", state="normal", bg=SKY, fg="#071018"))
+                refresh_sync_hub()
+                refresh_freq_stats()
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    botsync_btn = tk.Button(
+        right_btns, text="Sync FREQBot", command=launch_bot_sync, bg=BTN, fg=TEXT,
+        activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 8, "bold"), padx=10, pady=6, cursor="hand2"
+    )
+    botsync_btn.pack(side="left", padx=(0, 6))
+    add_hover(botsync_btn, BTN, BTN_HOVER)
+
+    ref_sync_btn = tk.Button(
+        right_btns, text="Refresh", command=refresh_sync_hub, bg=BTN, fg=TEXT,
+        activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 8, "bold"), padx=12, pady=6, cursor="hand2"
+    )
+    ref_sync_btn.pack(side="left", padx=(0, 6))
+    add_hover(ref_sync_btn, BTN, BTN_HOVER)
+
+    open_fld_btn = tk.Button(
+        right_btns, text="Open Folder", command=open_watch_folder, bg=BTN, fg=TEXT,
+        activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, highlightbackground=BORDER, highlightthickness=1,
+        font=("Segoe UI", 8, "bold"), padx=12, pady=6, cursor="hand2"
+    )
+    open_fld_btn.pack(side="left", padx=(0, 6))
+    add_hover(open_fld_btn, BTN, BTN_HOVER)
+
+    push_gh_btn = tk.Button(
+        right_btns, text="Push to GitHub", command=run_push_to_github, bg=SKY, fg="#071018",
+        activebackground=SKY_SOFT, activeforeground="#071018",
+        relief="flat", bd=0, highlightbackground=SKY_SOFT, highlightthickness=1,
+        font=("Segoe UI", 9, "bold"), padx=16, pady=6, cursor="hand2"
+    )
+    push_gh_btn.pack(side="left")
+    add_hover(push_gh_btn, SKY, SKY_SOFT, "#071018", "#071018")
+
+    out_card = tk.Frame(sync_view, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
+    out_card.pack(fill="both", expand=True)
+
+    out_hdr = tk.Frame(out_card, bg=PANEL)
+    out_hdr.pack(fill="x", pady=(0, 6))
+    sync_banner_lbl = tk.Label(out_hdr, text="Studio idle. Select a build and hit Push to GitHub.", fg=TEXT, bg=PANEL, font=("Segoe UI", 9, "bold"), anchor="w")
+    sync_banner_lbl.pack(side="left", fill="x", expand=True)
+
+    def clear_sync_console():
+        sync_console.config(state="normal")
+        sync_console.delete("1.0", "end")
+        sync_console.config(state="disabled")
+
+    clr_sync_btn = tk.Button(
+        out_hdr, text="Clear", command=clear_sync_console, bg=BTN, fg=MUTED,
+        activebackground=BTN_HOVER, activeforeground=TEXT,
+        relief="flat", bd=0, font=("Segoe UI", 8, "bold"), padx=8, pady=1, cursor="hand2"
+    )
+    clr_sync_btn.pack(side="right")
+    add_hover(clr_sync_btn, BTN, BTN_HOVER, MUTED, TEXT)
+
+    con_wrap = tk.Frame(out_card, bg="#080b10")
+    con_wrap.pack(fill="both", expand=True)
+
+    sync_console = tk.Text(
+        con_wrap, bg="#080b10", fg=TEXT, font=("Consolas", 9),
+        relief="flat", highlightthickness=0, wrap="word", state="disabled", height=14, padx=7, pady=5
+    )
+    sync_con_scroll = tk.Scrollbar(con_wrap, orient="vertical", command=sync_console.yview)
+    sync_console.configure(yscrollcommand=sync_con_scroll.set)
+    sync_console.pack(side="left", fill="both", expand=True)
+    sync_con_scroll.pack(side="right", fill="y")
+    sync_console.tag_config("ok", foreground=SKY)
+    sync_console.tag_config("err", foreground="#fca5a5")
+    sync_console.tag_config("info", foreground=MUTED)
+
     # Toast overlay
     toast_frame = tk.Frame(root, bg="#182132", highlightbackground=SKY, highlightthickness=1, padx=12, pady=8)
     toast_title = tk.Label(toast_frame, text="", fg=TEXT, bg="#182132", font=("Segoe UI", 9, "bold"), anchor="w")
     toast_title.pack(fill="x")
-    toast_body = tk.Label(toast_frame, text="", fg=MUTED, bg="#182132", font=("Segoe UI", 9), anchor="w", wraplength=390, justify="left")
+    toast_body = tk.Label(toast_frame, text="", fg=MUTED, bg="#182132", font=("Segoe UI", 9), anchor="w", wraplength=int(520 * dpi_scale), justify="left")
     toast_body.pack(fill="x")
 
     def hide_toast(_event=None):
@@ -2575,17 +3571,17 @@ def build_widget():
         toast_frame.config(highlightbackground=border)
         toast_title.config(text=title, fg="#fca5a5" if level == "err" else SKY)
         toast_body.config(text=body)
-        toast_frame.place(relx=0.5, y=16, anchor="n", width=int(434 * dpi_scale))
+        toast_frame.place(relx=0.5, y=16, anchor="n", width=int(560 * dpi_scale))
         toast_frame.lift()
         if toast_after_id:
             root.after_cancel(toast_after_id)
-        toast_after_id = root.after(6500, hide_toast)
+        toast_after_id = root.after(6000, hide_toast)
 
     def render_server_rows(snapshot: list[tuple]):
         for child in srv_list_frame.winfo_children():
             child.destroy()
 
-        if len(snapshot) > 3:
+        if len(snapshot) > 4:
             if not srv_scroll.winfo_ismapped():
                 srv_scroll.pack(side="right", fill="y")
         else:
@@ -2593,14 +3589,7 @@ def build_widget():
                 srv_scroll.pack_forget()
 
         if not snapshot:
-            tk.Label(
-                srv_list_frame,
-                text="No servers connected yet.",
-                fg=DIM,
-                bg=PANEL,
-                font=("Segoe UI", 9),
-                pady=50,
-            ).pack(fill="x")
+            tk.Label(srv_list_frame, text="No servers connected yet.", fg=DIM, bg=PANEL, font=("Segoe UI", 9), pady=50).pack(fill="x")
             return
 
         for gid, gname, badge, dot_color, detail, is_selected in snapshot:
@@ -2624,55 +3613,29 @@ def build_widget():
             c.pack(side="left", padx=(0, 6))
             c.create_oval(1, 1, 7, 7, fill=dot_color, outline="")
 
-            prefix = "★ " if is_selected else ""
+            prefix = "\u2605 " if is_selected else ""
             name_lbl = tk.Label(
-                top_r,
-                text=f"{prefix}{gname[:28]}",
-                fg=TEXT,
-                bg=bg,
-                font=("Segoe UI", 9, "bold" if is_selected else "normal"),
-                anchor="w",
+                top_r, text=f"{prefix}{gname[:48]}", fg=TEXT, bg=bg,
+                font=("Segoe UI", 9, "bold" if is_selected else "normal"), anchor="w",
             )
             name_lbl.pack(side="left", fill="x", expand=True)
 
             badge_bg = "#122b3d" if badge == "PLAYING" else ("#2c2214" if badge == "PAUSED" else ("#12281d" if badge == "READY" else "#1e2432"))
-            badge_lbl = tk.Label(
-                top_r,
-                text=badge,
-                fg=dot_color,
-                bg=badge_bg,
-                font=("Segoe UI", 7, "bold"),
-                padx=6,
-                pady=1,
-            )
+            badge_lbl = tk.Label(top_r, text=badge, fg=dot_color, bg=badge_bg, font=("Segoe UI", 7, "bold"), padx=6, pady=1)
             badge_lbl.pack(side="right")
 
             det_lbl = tk.Label(
-                body,
-                text=detail[:54],
-                fg=SKY_SOFT if badge == "PLAYING" else MUTED,
-                bg=bg,
-                font=("Segoe UI", 8),
-                anchor="w",
+                body, text=detail[:90], fg=SKY_SOFT if badge == "PLAYING" else MUTED,
+                bg=bg, font=("Segoe UI", 8), anchor="w",
             )
             det_lbl.pack(fill="x", padx=(14, 0), pady=(2, 0))
 
             widgets = (row, body, top_r, c, name_lbl, det_lbl)
-
-            def _bind_row(ws, b_bg, selected, target_id):
-                for w in ws + (bar, badge_lbl):
-                    w.bind("<Button-1>", lambda _e, tid=target_id: select_server(tid))
-                if not selected:
-                    def _enter(_e):
-                        for w in ws:
-                            w.config(bg=ROW_HOVER)
-                    def _leave(_e):
-                        for w in ws:
-                            w.config(bg=b_bg)
-                    row.bind("<Enter>", _enter)
-                    row.bind("<Leave>", _leave)
-
-            _bind_row(widgets, bg, is_selected, gid)
+            for w in widgets + (bar, badge_lbl):
+                w.bind("<Button-1>", lambda _e, tid=gid: select_server(tid))
+            if not is_selected:
+                row.bind("<Enter>", lambda _e, ws=widgets: [x.config(bg=ROW_HOVER) for x in ws])
+                row.bind("<Leave>", lambda _e, ws=widgets, b=bg: [x.config(bg=b) for x in ws])
 
     def refresh_ui():
         nonlocal rendered_log_count, last_server_snapshot, last_power_mode, online_since
@@ -2692,22 +3655,22 @@ def build_widget():
             ):
                 if sess.voice_channel:
                     total_listeners += sess.listeners
-                l_txt = f"  •  {sess.listeners} listening" if sess.voice_channel else ""
+                l_txt = f"  \u2022  {sess.listeners} listening" if sess.voice_channel else ""
                 if sess.streaming:
                     active_streams += 1
                     badge, dcol = "PLAYING", SKY
                     q_txt = f" (+{len(sess.queue)})" if sess.queue else ""
-                    r_txt = " • Radio" if sess.radio_mode else ""
-                    detail = f"♪ {sess.track}{q_txt}{r_txt}{l_txt}"
+                    r_txt = " \u2022 Radio" if sess.radio_mode else ""
+                    detail = f"\u266a {sess.track}{q_txt}{r_txt}{l_txt}"
                 elif sess.paused:
                     badge, dcol = "PAUSED", AMBER
-                    detail = f"⏸ {sess.track}{l_txt}"
+                    detail = f"\u23f8 {sess.track}{l_txt}"
                 elif sess.voice_channel:
                     badge, dcol = "READY", GREEN
                     detail = f"Voice: #{sess.voice_channel}{l_txt}"
                 else:
                     badge, dcol = "IDLE", DIM
-                    detail = "Idle — run !join or !play"
+                    detail = "Idle \u2014 run !join or !play"
                 snap.append((gid, sess.guild_name, badge, dcol, detail, gid == sel_id))
 
         if pending_toast:
@@ -2730,10 +3693,10 @@ def build_widget():
             up_s = int(time.monotonic() - online_since)
             uh, rem = divmod(up_s, 3600)
             um, us = divmod(rem, 60)
-            sub_lbl.config(text=f"FREQ BOT  •  UPTIME {uh:02d}:{um:02d}:{us:02d}", fg=DIM)
+            sub_lbl.config(text=f"FREQ COMMAND CENTER  \u2022  UP {uh:02d}:{um:02d}:{us:02d}", fg=DIM)
         else:
             online_since = None
-            sub_lbl.config(text="FREQ BOT  •  COMMAND CENTER", fg=DIM)
+            sub_lbl.config(text="FREQ COMMAND CENTER", fg=DIM)
 
         if s["transitioning"] and s["off_air"]:
             dot_canvas.itemconfig(dot, fill=AMBER)
@@ -2758,12 +3721,12 @@ def build_widget():
         elif active_streams > 0:
             dot_canvas.itemconfig(dot, fill=SKY)
             accent_top.config(bg=SKY)
-            status_lbl.config(text=f"Online  •  {active_streams} Active Stream{'s' if active_streams != 1 else ''}")
+            status_lbl.config(text=f"Online  \u2022  {active_streams} Active Stream{'s' if active_streams != 1 else ''}")
             mode = "online"
         else:
             dot_canvas.itemconfig(dot, fill=GREEN)
             accent_top.config(bg=SKY)
-            status_lbl.config(text="Online  •  Ready")
+            status_lbl.config(text="Online  \u2022  Ready")
             mode = "online"
 
         if mode != last_power_mode:
@@ -2801,13 +3764,10 @@ def build_widget():
     apply_brand_icon()
     root.protocol("WM_DELETE_WINDOW", lambda: shutdown_app(root))
     go_on_air()
+    refresh_freq_stats()
     root.after(300, refresh_ui)
     root.mainloop()
 
 
 if __name__ == "__main__":
     build_widget()
-
-
-
-

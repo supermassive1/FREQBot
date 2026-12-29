@@ -1,13 +1,27 @@
 param(
     [string]$Version = "",
-    [string]$Notes = ""
+    [string]$Notes = "",
+    [switch]$ListArchive
 )
 
 $ErrorActionPreference = "Continue"
 $BotDir = "$env:USERPROFILE\Desktop\FREQBot"
-Set-Location $BotDir
+$ArchiveRoot = "$env:USERPROFILE\Desktop\FREQ-Build-Archive\FREQBot"
+$ManifestCsv = "$ArchiveRoot\archive-manifest.csv"
+$ManifestMd  = "$ArchiveRoot\BUILD-ARCHIVE.md"
+$Utf8NoBom   = New-Object System.Text.UTF8Encoding $false
 
-Write-Host "`n=== FREQBot GitHub Sync & Release ===" -ForegroundColor Cyan
+if ($ListArchive) {
+    if (Test-Path $ManifestCsv) {
+        Import-Csv $ManifestCsv | Format-Table Version, Date, Commit, SizeKB, Sha256Short, Notes -AutoSize
+    } else {
+        Write-Host "No archived builds recorded yet in $ArchiveRoot" -ForegroundColor Yellow
+    }
+    return
+}
+
+Set-Location $BotDir
+Write-Host "`n=== FREQBot GitHub Sync & Build Archive ===" -ForegroundColor Cyan
 
 # Safety Check 1: Ensure bot.env is ignored and NOT tracked by Git
 if (Test-Path "$BotDir\bot.env") {
@@ -39,7 +53,7 @@ if (-not $Version) {
 if ($Version -notmatch '^v') { $Version = "v$Version" }
 
 if (-not $Notes) {
-    $Notes = Read-Host "Short release summary (e.g. 'Low-latency playback + listener counts')"
+    $Notes = Read-Host "Short release summary"
     if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "FREQBot $Version release" }
 }
 
@@ -59,16 +73,21 @@ if ($status) {
     Write-Host "No file changes to commit; tagging current HEAD." -ForegroundColor Yellow
 }
 
+$CommitShort = (git rev-parse --short HEAD).Trim()
+
 git tag -a $Version -m "$Version - $Notes"
 git push origin HEAD
 git push origin $Version
 
 # Build clean release package (strict whitelist - bot.env is physically excluded)
 $ReleaseDir = "$BotDir\releases"
-$StageDir = "$env:TEMP\FREQBot-stage-$Version"
-$ZipPath = "$ReleaseDir\FREQBot-$Version-windows.zip"
+$StageDir   = "$env:TEMP\FREQBot-stage-$Version"
+$ZipName    = "FREQBot-$Version-windows.zip"
+$ZipPath    = "$ReleaseDir\$ZipName"
+$ArchiveZip = "$ArchiveRoot\$ZipName"
 
-New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
+New-Item -ItemType Directory -Force -Path $ReleaseDir  | Out-Null
+New-Item -ItemType Directory -Force -Path $ArchiveRoot | Out-Null
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
@@ -92,7 +111,38 @@ if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipPath -Force
 Remove-Item -Recurse -Force $StageDir
 
-# Publish GitHub Release with the zip attached
-gh release create $Version $ZipPath --title "FREQBot $Version" --notes $Notes
+# Mirror zip to central Build Archive & compute SHA-256
+Copy-Item $ZipPath $ArchiveZip -Force
+$HashFull  = (Get-FileHash -Path $ArchiveZip -Algorithm SHA256).Hash
+$HashShort = $HashFull.Substring(0, 12)
+$SizeKB    = [math]::Round((Get-Item $ArchiveZip).Length / 1KB, 1)
+$Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm"
 
-Write-Host "`nPublished FREQBot $Version with package: $ZipPath" -ForegroundColor Green
+# Append to archive-manifest.csv
+$entry = [PSCustomObject]@{
+    Version     = $Version
+    Date        = $Timestamp
+    Commit      = $CommitShort
+    File        = $ZipName
+    SizeKB      = $SizeKB
+    Sha256Short = $HashShort
+    Sha256      = $HashFull
+    Notes       = $Notes
+}
+$entry | Export-Csv -Path $ManifestCsv -NoTypeInformation -Append
+
+# Append to human-readable BUILD-ARCHIVE.md
+if (-not (Test-Path $ManifestMd)) {
+    $header = "# FREQBot Build Archive`n`n| Version | Date | Commit | Size (KB) | SHA-256 | Notes |`n| :--- | :--- | :--- | :--- | :--- | :--- |`n"
+    [System.IO.File]::WriteAllText($ManifestMd, $header, $Utf8NoBom)
+}
+$mdRow = "| $Version | $Timestamp | ``$CommitShort`` | $SizeKB | ``$HashShort`` | $Notes |`n"
+[System.IO.File]::AppendAllText($ManifestMd, $mdRow, $Utf8NoBom)
+
+# Publish GitHub Release with the zip attached (include SHA-256 in release notes)
+$ReleaseNotes = "$Notes`n`n**SHA-256:** ``$HashFull``"
+gh release create $Version $ZipPath --title "FREQBot $Version" --notes $ReleaseNotes
+
+Write-Host "`nPublished & archived FREQBot $Version" -ForegroundColor Green
+Write-Host "  Local Archive : $ArchiveZip" -ForegroundColor Cyan
+Write-Host "  SHA-256       : $HashFull" -ForegroundColor Cyan
