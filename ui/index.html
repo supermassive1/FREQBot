@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FREQ v0.5.64</title>
+  <link rel="icon" type="image/png" href="freq-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&family=Open+Sans:wght@400;600;700;800&family=Outfit:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="Ambient">
+  <div id="app" class="app-shell">
+    <!-- DESKTOP MENU BAR (FILE / EDIT / PLAYBACK / HELP) -->
+    <nav id="app-menubar" class="app-menubar" role="menubar" aria-label="Application menu">
+      <div class="mb-group" data-menu="file">
+        <button type="button" class="mb-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false">File</button>
+        <div class="mb-dropdown hidden" role="menu">
+          <button type="button" class="mb-item" data-cmd="new-playlist"><span>New Playlist...</span><kbd>Ctrl+N</kbd></button>
+          <button type="button" class="mb-item" data-cmd="new-folder"><span>New Playlist Folder...</span><kbd>Ctrl+Shift+N</kbd></button>
+          <div class="mb-sep"></div>
+          <button type="button" class="mb-item" data-cmd="open-launcher"><span>Open Launcher Hub</span><kbd></kbd></button>
+          <button type="button" class="mb-item" data-cmd="toggle-fullscreen"><span>Toggle Fullscreen</span><kbd>F11</kbd></button>
+          <button type="button" class="mb-item" data-cmd="preferences"><span>Preferences</span><kbd>Ctrl+P</kbd></button>
+          <button type="button" class="mb-item" data-cmd="reload-app"><span>Reload Application</span><kbd>Ctrl+Shift+R</kbd></button>
+          <div class="mb-sep"></div>
+          <button type="button" class="mb-item danger" data-cmd="exit-app"><span>Exit FREQ</span><kbd>Alt+F4</kbd></button>
+        </div>
+      </div>
+
+      <div class="mb-group" data-menu="edit">
+        <button type="button" class="mb-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false">Edit</button>
+        <div class="mb-dropdown hidden" role="menu">
+          <button type="button" class="mb-item" data-cmd="edit-cut"><span>Cut</span><kbd>Ctrl+Y</kbd></button>
+          <button type="button" class="mb-item" data-cmd="edit-copy"><span>Copy</span><kbd>Ctrl+C</kbd></button>
+          <button type="button" class="mb-item" data-cmd="edit-paste"><span>Paste</span><kbd>Ctrl+V</kbd></button>
+          <button type="button" class="mb-item" data-cmd="edit-delete"><span>Delete</span><kbd>Del</kbd></button>
+          <div class="mb-sep"></div>
+          <button type="button" class="mb-item" data-cmd="edit-select-all"><span>Select All</span><kbd>Ctrl+A</kbd></button>
+          <button type="button" class="mb-item" data-cmd="edit-search"><span>Search</span><kbd>Ctrl+F</kbd></button>
+        </div>
+      </div>
+
+      <div class="mb-group" data-menu="playback">
+        <button type="button" class="mb-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false">Playback</button>
+        <div class="mb-dropdown hidden" role="menu">
+          <button type="button" class="mb-item" data-cmd="pb-play-pause"><span>Play / Pause</span><kbd>Space</kbd></button>
+          <button type="button" class="mb-item" data-cmd="pb-prev"><span>Previous Track</span><kbd>Ctrl+←</kbd></button>
+          <button type="button" class="mb-item" data-cmd="pb-next"><span>Next Track</span><kbd>Ctrl+→</kbd></button>
+          <div class="mb-sep"></div>
+          <button type="button" class="mb-item" data-cmd="pb-seek-fwd"><span>Seek Forward 10s</span><kbd>Shift+→</kbd></button>
+          <button type="button" class="mb-item" data-cmd="pb-seek-back"><span>Seek Backward 10s</span><kbd>Shift+←</kbd></button>
+          <div class="mb-sep"></div>
+          <button type="button" class="mb-item" data-cmd="pb-vol-up"><span>Volume Up</span><kbd>Ctrl+↑</kbd></button>
+          <button type="button" class="mb-item" data-cmd="pb-vol-down"><span>Volume Down</span><kbd>Ctrl+↓</kbd></button>
+          <button type="button" class="mb-item" data-cmd="pb-mute"><span>Mute / Unmute</span><kbd>M</kbd></button>
+          <div class="mb-sep"></div>
+          <button type="button" class="mb-item" data-cmd="pb-shuffle"><span>Toggle Shuffle</span><kbd>Ctrl+S</kbd></button>
+          <button type="button" class="mb-item" data-cmd="pb-repeat"><span>Toggle Repeat</span><kbd>Ctrl+R</kbd></button>
+        </div>
+      </div>
+
+      <div class="mb-group" data-menu="help">
+        <button type="button" class="mb-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false">Help</button>
+        <div class="mb-dropdown hidden" role="menu">
+          <button type="button" class="mb-item" data-cmd="help-shortcuts"><span>Keyboard Commands</span><kbd></kbd></button>
+          <button type="button" class="mb-item" data-cmd="help-account"><span>Account Information</span><kbd></kbd></button>
+          <button type="button" class="mb-item" data-cmd="help-troubleshoot"><span>Troubleshooting &amp; Report Issue</span><kbd></kbd></button>
+          <div class="mb-sep"></div>
+          <button type="button" class="mb-item" data-cmd="help-updates"><span>Check for Updates</span><kbd></kbd></button>
+          <button type="button" class="mb-item" data-cmd="help-changelog"><span>What's New</span><kbd></kbd></button>
+        </div>
+      </div>
+    </nav>
+
+    <!-- UPDATE AVAILABLE BANNER -->
+    <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
+      <span id="update-banner-text">An update is available.</span>
+      <button id="btn-update-relaunch" class="update-link">Update and Relaunch.</button>
+      <button id="btn-update-dismiss" class="update-dismiss" aria-label="Dismiss update notification" title="Dismiss">✕</button>
+    </div>
+
+    <!-- TOP BAR -->
+    <header class="top-bar" role="banner">
+      <div class="top-left">
+        <button id="btn-hamburger" class="icon-btn" aria-label="Toggle navigation menu" title="Toggle menu">
+          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+        <div class="brand-group">
+          <div class="brand" id="btn-brand-home" role="button" tabindex="0" aria-label="Go to Home">
+            <img src="freq-icon.png" alt="" class="brand-logo-img" width="28" height="28" aria-hidden="true" />
+            <span class="brand-name">FREQ</span>
+            <span class="brand-ver" id="app-version">v0.5.64</span>
+          </div>
+          <button type="button" id="brand-update-indicator" class="brand-update-indicator hidden" title="An update is available — click for details">(update available)</button>
+        </div>
+        <div class="top-nav-controls" role="group" aria-label="Page navigation and refresh">
+          <div class="nav-history-group" role="group" aria-label="Navigation history">
+            <button id="btn-nav-back" class="icon-btn nav-hist-btn" aria-label="Go back" title="Back (Mouse 4 / Alt+Left)" disabled>
+              <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+            <button id="btn-nav-forward" class="icon-btn nav-hist-btn" aria-label="Go forward" title="Forward (Mouse 5 / Alt+Right)" disabled>
+              <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+            </button>
+          </div>
+          <button id="btn-refresh" class="icon-btn refresh-btn" aria-label="Refresh current page" title="Refresh current page">
+            <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+              <polyline points="21 3 21 9 15 9"></polyline>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- CENTERED SEARCH BAR + WINTER SKY READOUT -->
+      <div class="top-center">
+        <div class="search-wrap">
+          <form id="search-form" class="search-pill" role="search">
+            <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="search-input" type="search" placeholder="Search songs, albums, artists, podcasts..." aria-label="Search songs, albums, artists, podcasts" autocomplete="off" />
+          </form>
+          <div id="search-dropdown" class="search-dropdown hidden" role="listbox" aria-label="Search results"></div>
+        </div>
+        <div id="winter-sky-readout" class="winter-sky-readout hidden" aria-label="Local weather and moon phase">
+          <span class="ws-moon-icon" id="ws-moon-icon" aria-hidden="true"></span>
+          <div class="ws-sky-text">
+            <span class="ws-sky-primary" id="ws-sky-primary"></span>
+            <span class="ws-sky-secondary" id="ws-sky-secondary"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- TOP RIGHT: STATUS DOT + ACCOUNT PROFILE -->
+      <div class="top-right">
+        <button id="btn-account" class="account-pill" aria-label="Manage connected accounts">
+          <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+          <span id="account-label">Connect Account</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- BODY: SIDEBAR + MAIN -->
+    <div class="workspace">
+      <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+        <nav class="nav-list">
+          <button class="nav-item active" data-tab="home">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>
+            <span class="nav-label">Home</span>
+          </button>
+          <div id="nav-explore-group" class="nav-explore-group">
+            <div class="nav-explore-row">
+              <button class="nav-item nav-explore-main" data-tab="explore">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" fill="currentColor"/></svg>
+                <span class="nav-label">Explore</span>
+              </button>
+              <button type="button" id="btn-explore-dropdown-toggle" class="nav-dropdown-toggle" aria-label="Toggle Explore views" aria-expanded="false" aria-controls="nav-explore-submenu" title="Show Artist Orbit &amp; Genre Iceberg">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+            </div>
+            <div id="nav-explore-submenu" class="nav-submenu" role="group" aria-label="Explore views">
+              <button type="button" class="nav-subitem" data-explore-nav="orbit">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5" fill="currentColor"/><circle cx="12" cy="12" r="8.5" stroke-dasharray="3 3"/><circle cx="18.5" cy="6.5" r="2" fill="currentColor"/></svg>
+                <span>Artist Orbit</span>
+              </button>
+              <button type="button" class="nav-subitem" data-explore-nav="iceberg">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l6 8H6l6-8z"/><path d="M4 11h16"/><path d="M6 11l3 9 3-2 3 2 3-9"/></svg>
+                <span>Genre Iceberg</span>
+              </button>
+            </div>
+          </div>
+          <div id="nav-library-group" class="nav-explore-group">
+            <div class="nav-explore-row">
+              <button class="nav-item nav-explore-main" data-tab="library">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
+                <span class="nav-label">Library</span>
+              </button>
+              <button type="button" id="btn-library-dropdown-toggle" class="nav-dropdown-toggle" aria-label="Toggle Library views" aria-expanded="false" aria-controls="nav-library-submenu" title="Show Local Files">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+            </div>
+            <div id="nav-library-submenu" class="nav-submenu" role="group" aria-label="Library views">
+              <button type="button" id="btn-nav-local" class="nav-subitem" data-tab="local" title="Local Audio Files">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                <span>Local Files</span>
+              </button>
+            </div>
+          </div>
+          <button class="nav-item" data-tab="nowplaying">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+            <span class="nav-label">Now Playing</span>
+          </button>
+          <button class="nav-item" data-tab="stats">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><rect x="4" y="12" width="4" height="8" rx="1"/><rect x="10" y="6" width="4" height="14" rx="1"/><rect x="16" y="9" width="4" height="11" rx="1"/></svg>
+            <span class="nav-label">Stats</span>
+          </button>
+          <button class="nav-item" data-tab="socials">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            <span class="nav-label">Socials</span>
+          </button>
+          <button class="nav-item" data-tab="settings">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="nav-label">Settings</span>
+          </button>
+          <button class="nav-item" data-tab="help">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span class="nav-label">Help</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-divider"></div>
+
+        <div class="sidebar-expanded-only">
+          <div id="sidebar-playlists" class="sidebar-playlists"></div>
+        </div>
+      </aside>
+
+      <main id="main-view" class="main-view" role="main" tabindex="0">
+        <!-- Rendered dynamically by app.js -->
+      </main>
+      <section id="local-files-view" class="main-view hidden" aria-label="Local Files"></section>
+    </div>
+
+    <!-- BOTTOM TRANSPORT BAR -->
+    <footer id="transport-bar" class="transport-bar is-empty" role="contentinfo">
+      <div class="scrub-wrap" id="scrub-bar" role="slider" aria-label="Seek track position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="-1">
+        <div class="scrub-track">
+          <div class="scrub-fill" id="scrub-fill"></div>
+        </div>
+      </div>
+
+      <div class="transport-inner">
+        <div class="transport-left">
+          <button id="btn-prev" class="ctl-btn" aria-label="Previous track" title="Previous" disabled>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+          </button>
+          <button id="btn-play" class="play-btn" aria-label="Play or pause" title="Play / Pause" disabled>
+            <svg id="play-icon" viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><polygon points="7,5 19,12 7,19"/></svg>
+          </button>
+          <button id="btn-next" class="ctl-btn" aria-label="Next track" title="Next" disabled>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+          </button>
+
+          <button id="btn-dislike" class="ctl-btn thumb-btn" aria-label="Dislike and skip" title="Dislike &amp; skip" disabled>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zM17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+          </button>
+          <button id="btn-like" class="ctl-btn thumb-btn" aria-label="Like and add to playlist" title="Like &amp; add to playlist" disabled>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+          </button>
+
+          <span id="time-display" class="time-display">0:00 / 0:00</span>
+        </div>
+
+        <div class="transport-center" id="mini-now-playing" role="button" tabindex="-1" title="Select a song to start listening">
+          <div id="mini-art" class="mini-art"></div>
+          <div class="mini-meta">
+            <div id="mini-title" class="mini-title"></div>
+            <div id="mini-sub" class="mini-sub">Search or pick a song to start listening</div>
+          </div>
+        </div>
+
+        <div class="transport-right">
+          <div class="vol-wrap" title="Volume">
+            <button id="btn-mute" class="icon-btn mute-btn" title="Mute / Unmute (M)" aria-label="Mute or unmute"><svg id="vol-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></button>
+            <input id="vol-slider" type="range" min="0" max="1" step="0.01" value="0.75" aria-label="Volume" />
+            <span id="vol-pct" class="vol-pct">75%</span>
+          </div>
+          <button id="btn-shuffle" class="ctl-btn toggle-icon-btn" aria-label="Toggle shuffle" title="Shuffle">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 3 21 3 21 8"></polyline>
+              <line x1="4" y1="20" x2="21" y2="3"></line>
+              <polyline points="21 16 21 21 16 21"></polyline>
+              <line x1="15" y1="15" x2="21" y2="21"></line>
+              <line x1="4" y1="4" x2="9" y2="9"></line>
+            </svg>
+          </button>
+          <button id="btn-repeat" class="ctl-btn toggle-icon-btn" aria-label="Toggle repeat" title="Repeat One">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+          </button>
+          <button id="btn-eq-modal" class="pill-btn eq-pill-btn" title="10-Band Equalizer" aria-label="Open Equalizer">EQ</button>
+          <button id="btn-lyrics-stage" class="pill-btn" title="Open Lyrics" aria-label="Open Lyrics">Lyrics</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- FULLSCREEN LYRICS OVERLAY -->
+  <div id="lyrics-stage" class="lyrics-stage hidden" role="dialog" aria-label="Lyrics">
+    <div id="stage-backdrop" class="stage-backdrop"></div>
+    <div class="stage-scrim"></div>
+    <div class="stage-topbar">
+      <div class="stage-pill-group">
+        <button id="stage-btn-options" class="stage-pill-btn">Options</button>
+        <button id="stage-btn-resync" class="stage-pill-btn" title="Re-sync lyrics to current playback position without restarting">Resync Lyrics</button>
+        <button id="stage-btn-immersion" class="stage-pill-btn stage-immersion-toggle" title="Enter Immersion Mode to explore and interact with the live environment while listening">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M3 12h18"/></svg>
+          <span>Immersion</span>
+        </button>
+        <button id="stage-btn-close" class="stage-pill-btn stage-home-btn" aria-label="Return Home" title="Return to Home">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></svg>
+          <span>Home</span>
+        </button>
+      </div>
+      <div class="stage-pill-group" id="stage-right-pills">
+        <button id="stage-btn-history" class="stage-pill-btn">History</button>
+        <button id="stage-btn-upnext" class="stage-pill-btn">Up Next</button>
+      </div>
+    </div>
+
+    <div class="stage-content">
+      <div class="stage-hero">
+        <div id="stage-art" class="stage-art"></div>
+        <h2 id="stage-title" class="stage-title">Track Title</h2>
+        <p id="stage-sub" class="stage-sub">Artist • Album</p>
+        <button id="stage-more-info" class="stage-more-info-btn" type="button" title="View artist biography and listening details">More Info</button>
+      </div>
+      <div id="stage-lyrics-list" class="stage-lyrics-list"></div>
+    </div>
+
+    <!-- Floating Drawers -->
+    <div id="stage-drawer-options" class="stage-drawer left hidden"></div>
+    <div id="stage-drawer-history" class="stage-drawer right hidden"></div>
+    <div id="stage-drawer-upnext" class="stage-drawer right hidden"></div>
+
+    <!-- Bottom Corner Track Previews (above full transport bar) -->
+    <div class="stage-hud">
+      <div id="stage-prev-card" class="stage-track-card"></div>
+      <div id="stage-next-card" class="stage-track-card"></div>
+    </div>
+
+    <!-- Immersion Mode Minimal Floating Controls & Optional Active Lyric Ribbon -->
+    <div id="stage-immersion-bar" class="stage-immersion-bar hidden" aria-label="Immersion controls">
+      <button type="button" id="immersion-btn-caption" class="immersion-btn active" title="Toggle subtle floating lyric line">Lyrics Line</button>
+      <span class="immersion-sep" aria-hidden="true"></span>
+      <button type="button" id="immersion-btn-exit" class="immersion-btn immersion-exit-btn" title="Return to Lyrics Stage (Esc)">Exit Immersion</button>
+      <button type="button" id="immersion-btn-home" class="immersion-btn immersion-home-btn" title="Return directly to Home screen">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></svg>
+        <span>Home</span>
+      </button>
+    </div>
+    <div id="stage-immersion-lyric" class="stage-immersion-lyric hidden" aria-live="polite"></div>
+  </div>
+
+  <!-- PLATFORM LAUNCHER HUB OVERLAY -->
+  <div id="launcher-screen" class="launcher-screen hidden" role="dialog" aria-label="FREQ Launcher Hub">
+    <div class="launcher-bg"></div>
+    <div class="launcher-inner">
+      <div class="launcher-header">
+        <div class="launcher-kicker">FREQ LAUNCHER</div>
+        <div class="launcher-brand">
+          <img src="freq-icon.png" alt="" class="launcher-logo-img" width="54" height="54" aria-hidden="true" />
+          <span class="launcher-title">FREQ</span>
+          <span class="launcher-ver" id="launcher-version">v0.5.64</span>
+        </div>
+        <p class="launcher-sub" id="launcher-sub">Choose a platform</p>
+      </div>
+
+      <div id="launcher-update-bar" class="launcher-update-bar" aria-live="polite">
+        <!-- Populated dynamically by app.js -->
+      </div>
+
+      <div id="launcher-grid" class="launcher-grid">
+        <!-- Populated dynamically by app.js -->
+      </div>
+
+      <div id="launcher-experience" class="launcher-experience" aria-label="Experience preference">
+        <!-- Populated dynamically by app.js -->
+      </div>
+
+      <div class="launcher-footer">
+        <label class="remember-toggle">
+          <input type="checkbox" id="chk-remember-platform" />
+          <span>Remember my choice on future launches</span>
+        </label>
+        <p class="launcher-hint">Reopen anytime from File or Settings</p>
+        <div id="launcher-theme-picker" class="launcher-theme-picker" aria-label="Theme color selector"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALS -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-card" class="modal-card" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div id="modal-taste" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Personalize FREQ">
+    <div class="modal-card" style="max-width:580px">
+      <div class="modal-header">
+        <h2>Welcome to FREQ</h2>
+        <button class="icon-btn" data-close-modal="modal-taste" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="onboard-name-block">
+          <label class="field-label" for="taste-display-name">What should we call you? <span class="field-optional">(optional)</span></label>
+          <input id="taste-display-name" class="text-input" maxlength="40" placeholder="Enter your name or nickname..." autocomplete="off" />
+          <p class="field-hint">Used to greet you inside FREQ. Stored only on your device and never shared.</p>
+        </div>
+
+        <label class="field-label" style="margin-top:16px">Pick genres you enjoy</label>
+        <p class="modal-note" style="margin-bottom:10px">Select any styles or add favorite artists so FREQ can shape your Home genres and discovery shelves right away.</p>
+        <div id="taste-genre-chips" class="chip-row" style="margin-bottom:14px"></div>
+        <label class="field-label" for="taste-custom-input">Favorite Bands / Artists (comma-separated)</label>
+        <input id="taste-custom-input" class="text-input" placeholder="e.g. Sub Zero Project, Pendulum, Knocked Loose, Lorna Shore, Kendrick Lamar..." />
+        <div class="modal-actions" style="margin-top:18px">
+          <button id="btn-save-taste" class="btn-primary">Save &amp; Personalize</button>
+          <button class="btn-secondary" data-close-modal="modal-taste">Skip for Now</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PLAYLIST CONTEXT MENU -->
+  <div id="playlist-context-menu" class="ctx-menu hidden" role="menu" aria-label="Playlist actions"></div>
+
+  <!-- TOAST -->
+  <!-- ACHIEVEMENTS CATEGORY & FLAIR OVERLAY -->
+  <div id="ach-overlay-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Achievements"><div id="ach-overlay-card" class="modal-card ach-overlay-card"></div></div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- ACHIEVEMENT UNLOCK NOTIFICATION -->
+  <div id="achievement-toast" class="achievement-toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Live theme canvases & scripts are lazy-loaded on demand only when a user activates a Live Theme -->
+  <script src="iceberg-scene.js"></script>
+  <script src="achievements-catalog.js"></script>
+  <script src="achievements-engine.js"></script>
+  <script src="app.js"></script>
+  <script src="eq.js"></script>
+  <script src="local.js"></script>
+  <script src="friends.js"></script>
+  <script src="launcher-wave.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js" defer></script>
+  <script src="firebase-config.js" defer></script>
+  <script src="cloud-sync.js" defer></script>
+  <script src="qa.js" defer></script>
+  <script src="low-frequency-viz.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+[package]
+name = "freq"
+version = "0.5.68"
+edition = "2021"
+description = "FREQ — Native Rust + Tauri desktop music player for YouTube Music & Spotify."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+directories = "5"
+ureq = { version = "2", features = ["json"] }
+tiny_http = "0.12"
+urlencoding = "2"
+tao = "0.33"
+wry = "0.51"
+
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 16
+strip = true
+panic = "abort"
+
+[profile.release.package."*"]
+opt-level = 2

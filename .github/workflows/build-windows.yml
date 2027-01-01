@@ -1,0 +1,149 @@
+name: Build FREQ Windows
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "src-tauri/**"
+      - "ui/**"
+      - "installer/**"
+      - "CHANGELOG.md"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: "always"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Build FREQ release binary (freq.exe)
+        id: build
+        env:
+          FREQ_YT_CLIENT_ID: ${{ secrets.FREQ_YT_CLIENT_ID }}
+          FREQ_YT_CLIENT_SECRET: ${{ secrets.FREQ_YT_CLIENT_SECRET }}
+          FREQ_LASTFM_API_KEY: ${{ secrets.FREQ_LASTFM_API_KEY }}
+          FREQ_LASTFM_API_SECRET: ${{ secrets.FREQ_LASTFM_API_SECRET }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          rustc --version
+
+          $toml = Get-Content src-tauri/Cargo.toml -Raw
+          if ($toml -match 'version\s*=\s*"([^"]+)"') {
+            $ver = $Matches[1]
+          } else {
+            $ver = "0.5.39"
+          }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "tag=v$ver" >> $env:GITHUB_OUTPUT
+
+          # Extract release notes from CHANGELOG.md for all versions since the previous GitHub tag
+          $notesLines = @("Release FREQ v$ver")
+          if (Test-Path "CHANGELOG.md") {
+            git fetch --tags --quiet 2>$null
+            $prevTag = (git tag --sort=-version:refname 2>$null | Where-Object { $_ -ne "v$ver" } | Select-Object -First 1)
+            $prevVer = if ($prevTag) { $prevTag -replace '^v', '' } else { "" }
+            $allLines = Get-Content "CHANGELOG.md"
+            $verEsc = [regex]::Escape($ver)
+            $capturing = $false
+            $extracted = @()
+            foreach ($line in $allLines) {
+              if (-not $capturing -and $line -match "^##\s+\[?v?$verEsc\]?\b") {
+                $capturing = $true
+                $extracted += $line
+                continue
+              }
+              if ($capturing) {
+                if ($line -match '^##\s+\[?v?(\d+\.\d+\.\d+)\]?\b') {
+                  if ($prevVer) {
+                    try { if ([version]$Matches[1] -le [version]$prevVer) { break } } catch { break }
+                  } else {
+                    break
+                  }
+                }
+                $extracted += $line
+              }
+            }
+            if ($extracted.Count -gt 0) {
+              $notesLines = $extracted
+            } else {
+              $range = if ($prevTag) { "$prevTag..HEAD" } else { "-n 10" }
+              $commits = @(git log $range --pretty=format:"- %s" 2>$null)
+              if ($commits.Count -gt 0) {
+                $notesLines = @("## v$ver") + $commits
+              } else {
+                $notesLines = $allLines | Select-Object -First 40
+              }
+            }
+          }
+          Set-Content -Path "release-notes.md" -Value ($notesLines -join [Environment]::NewLine) -Encoding UTF8
+
+          if ([string]::IsNullOrWhiteSpace($env:FREQ_YT_CLIENT_ID) -or $env:FREQ_YT_CLIENT_ID -match 'PASTE_' -or $env:FREQ_YT_CLIENT_ID -notmatch '^\d+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$') {
+            throw "FREQ_YT_CLIENT_ID secret is missing, a placeholder, or invalid format!"
+          }
+          cargo clean -p freq --release --manifest-path src-tauri/Cargo.toml
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Dark Fluent Setup.exe & Portable ZIP
+        id: pkg
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.build.outputs.version }}"
+
+          cargo build --release --manifest-path installer/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $setupName = "FREQ-v$ver-Setup.exe"
+          Copy-Item "installer/target/release/freq-setup.exe" -Destination $setupName -Force
+          echo "setup_exe=$setupName" >> $env:GITHUB_OUTPUT
+
+          $zipName = "FREQ-v$ver-windows-x64.zip"
+          $filesToZip = @("src-tauri/target/release/freq.exe")
+          if (Test-Path "CHANGELOG.md") { $filesToZip += "CHANGELOG.md" }
+          Compress-Archive -Path $filesToZip -DestinationPath $zipName -CompressionLevel Fastest -Force
+          echo "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+
+          $assets = @("src-tauri/target/release/freq.exe", $setupName, $zipName)
+          $hashLines = foreach ($a in $assets) {
+            $h = (Get-FileHash -Path $a -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $(Split-Path $a -Leaf)"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "SHA256SUMS.txt"), (($hashLines -join "`n") + "`n"), $utf8NoBom)
+
+      - name: Publish GitHub Release (freq.exe, Fluent Setup.exe, Portable ZIP & SHA256SUMS.txt)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.build.outputs.tag }}
+          name: FREQ ${{ steps.build.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            src-tauri/target/release/freq.exe
+            ${{ steps.pkg.outputs.setup_exe }}
+            ${{ steps.pkg.outputs.zip_name }}
+            SHA256SUMS.txt
+          make_latest: true

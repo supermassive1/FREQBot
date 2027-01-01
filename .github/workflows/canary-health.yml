@@ -1,0 +1,22 @@
+name: Daily API Canary
+
+on:
+  schedule:
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check YouTube Music reachability
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" https://music.youtube.com/)
+          echo "music.youtube.com HTTP $code"
+          test "$code" -ge 200 -a "$code" -lt 400
+
+      - name: Check Last.fm API reachability
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" https://ws.audioscrobbler.com/2.0/)
+          echo "ws.audioscrobbler.com HTTP $code"
+          test "$code" -ge 200 -a "$code" -lt 500

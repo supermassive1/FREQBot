@@ -1,0 +1,15 @@
+[package]
+name = "freq-setup"
+version = "0.5.39"
+edition = "2021"
+description = "FREQ Desktop Music Player — Compact Dark Fluent Windows Installer"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = false
+codegen-units = 16
+strip = true
+panic = "abort"
